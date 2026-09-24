@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/aspire-keycloak/aspire-keycloak.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/aspire-keycloak.Tests/aspire-keycloak.Tests.csproj" />
+  </Folder>
+</Solution>
