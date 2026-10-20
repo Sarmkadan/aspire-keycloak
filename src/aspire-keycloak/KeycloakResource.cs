@@ -8,6 +8,7 @@ public sealed class KeycloakResource : IKeycloakResource
 {
     private readonly IKeycloakHealthCheck _healthCheck;
     private readonly IKeycloakRealmProvisioner _provisioner;
+    private Uri? _baseAddress;
 
     /// <summary>
     /// Creates a Keycloak resource.
@@ -39,10 +40,35 @@ public sealed class KeycloakResource : IKeycloakResource
     /// <inheritdoc />
     public KeycloakOptions Options { get; }
 
+    /// <summary>
+    /// Called by the app host once the container endpoint is allocated.
+    /// </summary>
+    /// <param name="baseAddress">Absolute URI of the Keycloak instance.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI.</exception>
+    public void SetBaseAddress(Uri baseAddress)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        if (!baseAddress.IsAbsoluteUri)
+        {
+            throw new ArgumentException("Base address must be an absolute URI.", nameof(baseAddress));
+        }
+
+        _baseAddress = baseAddress;
+    }
+
     /// <inheritdoc />
     public Task<Uri> GetBaseAddressAsync(CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_baseAddress is null)
+        {
+            throw new InvalidOperationException(
+                "The base address is not available because the Keycloak resource has not started yet.");
+        }
+
+        return Task.FromResult(_baseAddress);
     }
 
     /// <inheritdoc />
