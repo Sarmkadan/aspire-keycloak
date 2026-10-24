@@ -1,0 +1,142 @@
+using Aspire.Hosting.Keycloak;
+
+namespace aspire_keycloak.Tests;
+
+public class KeycloakResourceGuardTests
+{
+    [Theory]
+    [InlineData("shop/admin")]
+    [InlineData("/shop")]
+    [InlineData("shop/")]
+    [InlineData("shop?x=1")]
+    [InlineData("shop#frag")]
+    [InlineData("my realm")]
+    [InlineData("shop\t")]
+    [InlineData("shop\nadmin")]
+    public async Task GetAuthorityAsync_InvalidRealmName_ThrowsArgumentException(string realmName)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetAuthorityAsync(realmName));
+
+        Assert.Equal("realmName", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("shop/admin")]
+    [InlineData("shop?x=1")]
+    [InlineData("shop#frag")]
+    [InlineData("my realm")]
+    public async Task GetConnectionStringAsync_InvalidRealmName_ThrowsArgumentException(string realmName)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetConnectionStringAsync(realmName, "web"));
+
+        Assert.Equal("realmName", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("\t")]
+    public async Task GetAuthorityAsync_BlankRealmName_ThrowsArgumentException(string realmName)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => resource.GetAuthorityAsync(realmName));
+    }
+
+    [Fact]
+    public async Task GetAuthorityAsync_NullRealmName_ThrowsArgumentNullException()
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => resource.GetAuthorityAsync(null!));
+    }
+
+    [Fact]
+    public async Task GetConnectionStringAsync_NullRealmName_ThrowsArgumentNullException()
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => resource.GetConnectionStringAsync(null!));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("\t\n")]
+    public async Task GetConnectionStringAsync_WhitespaceClientId_ThrowsArgumentException(string clientId)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetConnectionStringAsync("shop", clientId));
+
+        Assert.Equal("clientId", ex.ParamName);
+    }
+
+    [Fact]
+    public async Task GetAuthorityAsync_InvalidRealmName_ThrowsBeforeBaseAddressCheck()
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => resource.GetAuthorityAsync("a/b"));
+    }
+
+    [Theory]
+    [InlineData("http://localhost:8080")]
+    [InlineData("https://keycloak.local/auth/")]
+    public async Task SetBaseAddress_HttpOrHttps_Accepted(string address)
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        resource.SetBaseAddress(new Uri(address));
+
+        Assert.Equal(new Uri(address), await resource.GetBaseAddressAsync());
+    }
+
+    [Fact]
+    public void SetBaseAddress_NullUri_ThrowsArgumentNullException()
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        Assert.Throws<ArgumentNullException>(() => resource.SetBaseAddress(null!));
+    }
+
+    [Theory]
+    [InlineData("/relative/path")]
+    [InlineData("keycloak/auth")]
+    public void SetBaseAddress_RelativeUri_ThrowsArgumentException(string address)
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        var ex = Assert.Throws<ArgumentException>(() => resource.SetBaseAddress(new Uri(address, UriKind.Relative)));
+
+        Assert.Equal("baseAddress", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("ftp://keycloak.local/")]
+    [InlineData("file:///var/keycloak")]
+    [InlineData("tcp://localhost:8080")]
+    public void SetBaseAddress_NonHttpScheme_ThrowsArgumentException(string address)
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        var ex = Assert.Throws<ArgumentException>(() => resource.SetBaseAddress(new Uri(address)));
+
+        Assert.Equal("baseAddress", ex.ParamName);
+    }
+
+    private static KeycloakResource CreateResource(Uri? baseAddress)
+    {
+        var resource = new KeycloakResource("keycloak", new KeycloakOptions(), new FakeHealthCheck(), new FakeProvisioner());
+        if (baseAddress is not null)
+        {
+            resource.SetBaseAddress(baseAddress);
+        }
+
+        return resource;
+    }
+}

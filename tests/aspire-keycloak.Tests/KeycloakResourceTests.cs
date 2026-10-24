@@ -76,15 +76,12 @@ public class KeycloakResourceTests
         Assert.Equal("Endpoint=http://localhost:8080;Realm=shop;ClientId=shop-api", connectionString);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public async Task GetConnectionStringAsync_OmitsClientIdWhenBlank(string? clientId)
+    [Fact]
+    public async Task GetConnectionStringAsync_OmitsClientIdWhenNull()
     {
         var resource = CreateResource(new Uri("http://localhost:8080"));
 
-        var connectionString = await resource.GetConnectionStringAsync("shop", clientId);
+        var connectionString = await resource.GetConnectionStringAsync("shop", clientId: null);
 
         Assert.Equal("Endpoint=http://localhost:8080;Realm=shop", connectionString);
     }

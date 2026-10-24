@@ -44,15 +44,20 @@ public sealed class KeycloakResource : IKeycloakResource
     /// <summary>
     /// Called by the app host once the container endpoint is allocated.
     /// </summary>
-    /// <param name="baseAddress">Absolute URI of the Keycloak instance.</param>
+    /// <param name="baseAddress">Absolute http or https URI of the Keycloak instance.</param>
     /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI, or its scheme is not http or https.</exception>
     public void SetBaseAddress(Uri baseAddress)
     {
         ArgumentNullException.ThrowIfNull(baseAddress);
         if (!baseAddress.IsAbsoluteUri)
         {
             throw new ArgumentException("Base address must be an absolute URI.", nameof(baseAddress));
+        }
+
+        if (baseAddress.Scheme != Uri.UriSchemeHttp && baseAddress.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new ArgumentException("Base address must use the http or https scheme.", nameof(baseAddress));
         }
 
         _baseAddress = baseAddress;
@@ -73,9 +78,15 @@ public sealed class KeycloakResource : IKeycloakResource
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Argument validation runs before the first await, so argument errors are reported through the returned task.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="realmName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, or contains <c>/</c>, <c>?</c>, <c>#</c> or whitespace.</exception>
+    /// <exception cref="InvalidOperationException">The base address has not been set yet.</exception>
     public async Task<Uri> GetAuthorityAsync(string realmName, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(realmName);
+        ValidateRealmName(realmName);
 
         var baseAddress = await GetBaseAddressAsync(cancellationToken).ConfigureAwait(false);
 
@@ -89,9 +100,20 @@ public sealed class KeycloakResource : IKeycloakResource
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Argument validation runs before the first await, so argument errors are reported through the returned task.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="realmName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, or contains <c>/</c>, <c>?</c>, <c>#</c> or whitespace.</exception>
+    /// <exception cref="ArgumentException"><paramref name="clientId"/> is not <see langword="null"/> but is empty or whitespace.</exception>
+    /// <exception cref="InvalidOperationException">The base address has not been set yet.</exception>
     public async Task<string> GetConnectionStringAsync(string realmName, string? clientId = null, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(realmName);
+        ValidateRealmName(realmName);
+        if (clientId is not null && string.IsNullOrWhiteSpace(clientId))
+        {
+            throw new ArgumentException("Client id must not be empty or whitespace.", nameof(clientId));
+        }
 
         var baseAddress = await GetBaseAddressAsync(cancellationToken).ConfigureAwait(false);
 
@@ -99,9 +121,23 @@ public sealed class KeycloakResource : IKeycloakResource
         var endpoint = baseAddress.GetLeftPart(UriPartial.Authority) + baseAddress.AbsolutePath.TrimEnd('/');
         var connectionString = $"Endpoint={endpoint};Realm={realmName}";
 
-        return string.IsNullOrWhiteSpace(clientId)
+        return clientId is null
             ? connectionString
             : $"{connectionString};ClientId={clientId}";
+    }
+
+    /// <summary>
+    /// Rejects realm names that cannot be used as a URL path segment. Realm names are embedded in
+    /// authority URLs and connection strings, so separators, query/fragment delimiters and whitespace are not allowed.
+    /// </summary>
+    private static void ValidateRealmName(string realmName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(realmName);
+
+        if (realmName.Any(c => char.IsWhiteSpace(c) || c is '/' or '?' or '#'))
+        {
+            throw new ArgumentException("Realm name must not contain '/', '?', '#' or whitespace.", nameof(realmName));
+        }
     }
 
     /// <summary>
