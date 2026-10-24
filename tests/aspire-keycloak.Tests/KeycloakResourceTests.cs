@@ -4,6 +4,68 @@ namespace aspire_keycloak.Tests;
 
 public class KeycloakResourceTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Constructor_RejectsNullOrWhitespaceName(string? name)
+    {
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new KeycloakResource(name!, new KeycloakOptions(), new FakeHealthCheck(), new FakeProvisioner()));
+    }
+
+    [Fact]
+    public void Constructor_RejectsNullOptions()
+    {
+        Assert.Throws<ArgumentNullException>(() =>
+            new KeycloakResource("keycloak", null!, new FakeHealthCheck(), new FakeProvisioner()));
+    }
+
+    [Fact]
+    public void Constructor_RejectsNullHealthCheck()
+    {
+        Assert.Throws<ArgumentNullException>(() =>
+            new KeycloakResource("keycloak", new KeycloakOptions(), null!, new FakeProvisioner()));
+    }
+
+    [Fact]
+    public void Constructor_RejectsNullProvisioner()
+    {
+        Assert.Throws<ArgumentNullException>(() =>
+            new KeycloakResource("keycloak", new KeycloakOptions(), new FakeHealthCheck(), null!));
+    }
+
+    [Fact]
+    public void Name_And_Options_RoundTripConstructorArguments()
+    {
+        var options = new KeycloakOptions();
+
+        var resource = new KeycloakResource("keycloak", options, new FakeHealthCheck(), new FakeProvisioner());
+
+        Assert.Equal("keycloak", resource.Name);
+        Assert.Same(options, resource.Options);
+    }
+
+    [Fact]
+    public async Task GetBaseAddressAsync_ThrowsBeforeBaseAddressIsSet()
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => resource.GetBaseAddressAsync());
+    }
+
+    [Theory]
+    [InlineData("http://localhost:8080")]
+    [InlineData("http://localhost:8080/")]
+    public async Task GetAuthorityAsync_AppendsRealmPath(string baseAddress)
+    {
+        var resource = CreateResource(new Uri(baseAddress));
+
+        var authority = await resource.GetAuthorityAsync("shop");
+
+        Assert.Equal(new Uri("http://localhost:8080/realms/shop"), authority);
+    }
+
     [Fact]
     public async Task GetConnectionStringAsync_IncludesClientId()
     {
@@ -55,33 +117,12 @@ public class KeycloakResourceTests
 
     private static KeycloakResource CreateResource(Uri? baseAddress)
     {
-        var resource = new KeycloakResource("keycloak", new KeycloakOptions(), new NoOpHealthCheck(), new NoOpProvisioner());
+        var resource = new KeycloakResource("keycloak", new KeycloakOptions(), new FakeHealthCheck(), new FakeProvisioner());
         if (baseAddress is not null)
         {
             resource.SetBaseAddress(baseAddress);
         }
 
         return resource;
-    }
-
-    private sealed class NoOpHealthCheck : IKeycloakHealthCheck
-    {
-        public Task<KeycloakHealthStatus> CheckAsync(Uri baseAddress, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task WaitUntilReadyAsync(Uri baseAddress, TimeSpan timeout, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-    }
-
-    private sealed class NoOpProvisioner : IKeycloakRealmProvisioner
-    {
-        public Task EnsureRealmAsync(Uri baseAddress, KeycloakRealmDefinition realm, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task ImportRealmAsync(Uri baseAddress, string exportFilePath, bool overwrite = false, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<IReadOnlyList<string>> ListRealmsAsync(Uri baseAddress, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
     }
 }
