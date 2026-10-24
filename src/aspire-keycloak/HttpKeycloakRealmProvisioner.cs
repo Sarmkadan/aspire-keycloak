@@ -1,5 +1,8 @@
+using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Aspire.Hosting.Keycloak;
 
@@ -10,7 +13,10 @@ namespace Aspire.Hosting.Keycloak;
 public sealed class HttpKeycloakRealmProvisioner : IKeycloakRealmProvisioner
 {
     private const string AdminRealmsPath = "admin/realms";
+    private const string ClientsSegment = "clients";
     private const string RealmProperty = "realm";
+    private const string OpenIdConnectProtocol = "openid-connect";
+    private const string JsonMediaType = "application/json";
 
     private readonly HttpClient _httpClient;
     private readonly KeycloakAdminTokenClient _tokenClient;
@@ -31,9 +37,44 @@ public sealed class HttpKeycloakRealmProvisioner : IKeycloakRealmProvisioner
     }
 
     /// <inheritdoc />
-    /// <exception cref="NotImplementedException">Realm upsert is not implemented yet.</exception>
-    public Task EnsureRealmAsync(Uri baseAddress, KeycloakRealmDefinition realm, CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException();
+    /// <remarks>
+    /// Reads <c>GET {baseAddress}/admin/realms/{name}</c>: on 404 the realm is created with <c>POST {baseAddress}/admin/realms</c>,
+    /// otherwise it is updated with <c>PUT</c>. Each client in <see cref="KeycloakRealmDefinition.Clients"/> is then looked up by
+    /// <c>clientId</c> and created or updated the same way, so re-running against an existing realm never duplicates anything.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> or <paramref name="realm"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI.</exception>
+    /// <exception cref="HttpRequestException">The Admin REST API returned a non-success status code; the message includes the status code and realm name.</exception>
+    /// <exception cref="InvalidOperationException">The Admin REST API returned an unexpected client lookup payload.</exception>
+    /// <exception cref="OperationCanceledException">The caller's <paramref name="cancellationToken"/> was cancelled.</exception>
+    public async Task EnsureRealmAsync(Uri baseAddress, KeycloakRealmDefinition realm, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        ArgumentNullException.ThrowIfNull(realm);
+
+        var token = await _tokenClient.GetAccessTokenAsync(baseAddress, cancellationToken).ConfigureAwait(false);
+        var realmPath = $"{AdminRealmsPath}/{Uri.EscapeDataString(realm.Name)}";
+        var realmBody = CreateRealmBody(realm);
+
+        using var existing = await SendAdminRequestAsync(HttpMethod.Get, BuildAdminUri(baseAddress, realmPath), token, null, cancellationToken).ConfigureAwait(false);
+        if (existing.StatusCode == HttpStatusCode.NotFound)
+        {
+            using var created = await SendAdminRequestAsync(HttpMethod.Post, BuildAdminUri(baseAddress, AdminRealmsPath), token, realmBody, cancellationToken).ConfigureAwait(false);
+            EnsureSuccess(created, realm.Name, "create realm");
+        }
+        else
+        {
+            EnsureSuccess(existing, realm.Name, "read realm");
+
+            using var updated = await SendAdminRequestAsync(HttpMethod.Put, BuildAdminUri(baseAddress, realmPath), token, realmBody, cancellationToken).ConfigureAwait(false);
+            EnsureSuccess(updated, realm.Name, "update realm");
+        }
+
+        foreach (var client in realm.Clients)
+        {
+            await EnsureClientAsync(baseAddress, realm.Name, realmPath, client, token, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <inheritdoc />
     /// <exception cref="NotImplementedException">Realm import is not implemented yet.</exception>
@@ -83,6 +124,101 @@ public sealed class HttpKeycloakRealmProvisioner : IKeycloakRealmProvisioner
 
         return realms;
     }
+
+    private async Task EnsureClientAsync(
+        Uri baseAddress,
+        string realmName,
+        string realmPath,
+        KeycloakClientDefinition client,
+        string token,
+        CancellationToken cancellationToken)
+    {
+        var clientsPath = $"{realmPath}/{ClientsSegment}";
+        var lookupUri = BuildAdminUri(baseAddress, $"{clientsPath}?clientId={Uri.EscapeDataString(client.ClientId)}");
+        var clientBody = CreateClientBody(client);
+
+        using var lookup = await SendAdminRequestAsync(HttpMethod.Get, lookupUri, token, null, cancellationToken).ConfigureAwait(false);
+        EnsureSuccess(lookup, realmName, $"look up client '{client.ClientId}'");
+
+        var matches = JsonNode.Parse(await lookup.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)) as JsonArray
+            ?? throw new InvalidOperationException("Keycloak client lookup response is not a JSON array.");
+
+        if (matches.Count == 0)
+        {
+            using var created = await SendAdminRequestAsync(HttpMethod.Post, BuildAdminUri(baseAddress, clientsPath), token, clientBody, cancellationToken).ConfigureAwait(false);
+            EnsureSuccess(created, realmName, $"create client '{client.ClientId}'");
+            return;
+        }
+
+        if (matches[0]?["id"] is not JsonValue idValue || !idValue.TryGetValue(out string? id) || string.IsNullOrEmpty(id))
+        {
+            throw new InvalidOperationException("Keycloak client lookup entry does not contain a string 'id' property.");
+        }
+
+        var clientPath = $"{clientsPath}/{Uri.EscapeDataString(id)}";
+        using var updated = await SendAdminRequestAsync(HttpMethod.Put, BuildAdminUri(baseAddress, clientPath), token, clientBody, cancellationToken).ConfigureAwait(false);
+        EnsureSuccess(updated, realmName, $"update client '{client.ClientId}'");
+    }
+
+    private async Task<HttpResponseMessage> SendAdminRequestAsync(
+        HttpMethod method,
+        Uri requestUri,
+        string token,
+        JsonNode? body,
+        CancellationToken cancellationToken)
+    {
+        using var request = CreateAuthorizedRequest(method, requestUri, token);
+        if (body is not null)
+        {
+            request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, JsonMediaType);
+        }
+
+        return await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void EnsureSuccess(HttpResponseMessage response, string realmName, string operation)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        throw new HttpRequestException(
+            $"Keycloak Admin API failed to {operation} in realm '{realmName}': {(int)response.StatusCode} {response.ReasonPhrase}.",
+            null,
+            response.StatusCode);
+    }
+
+    private static JsonObject CreateRealmBody(KeycloakRealmDefinition realm) => new()
+    {
+        [RealmProperty] = realm.Name,
+        ["displayName"] = realm.DisplayName,
+        ["enabled"] = realm.Enabled,
+    };
+
+    private static JsonObject CreateClientBody(KeycloakClientDefinition client)
+    {
+        var body = new JsonObject
+        {
+            ["clientId"] = client.ClientId,
+            ["enabled"] = true,
+            ["publicClient"] = client.Secret is null,
+            ["redirectUris"] = ToJsonArray(client.RedirectUris),
+            ["webOrigins"] = ToJsonArray(client.WebOrigins),
+            ["protocol"] = OpenIdConnectProtocol,
+        };
+
+        // Confidential clients only: a null secret keeps the client public and must not be sent at all.
+        if (client.Secret is not null)
+        {
+            body["secret"] = client.Secret;
+        }
+
+        return body;
+    }
+
+    private static JsonArray ToJsonArray(IEnumerable<string> values) =>
+        new(values.Select(value => (JsonNode?)value).ToArray());
 
     private static HttpRequestMessage CreateAuthorizedRequest(HttpMethod method, Uri requestUri, string token)
     {
