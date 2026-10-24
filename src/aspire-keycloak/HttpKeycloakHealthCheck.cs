@@ -10,9 +10,16 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
 {
     private const string ReadyPath = "health/ready";
     private const string DownStatus = "DOWN";
+    private const int UnhealthyThreshold = 3;
 
     private readonly HttpClient _httpClient;
     private readonly TimeProvider _timeProvider;
+
+    /// <summary>
+    /// Delay between consecutive health probes while <see cref="WaitUntilReadyAsync"/> is polling.
+    /// Defaults to one second.
+    /// </summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Creates an HTTP-based health check.
@@ -72,10 +79,55 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
     }
 
     /// <inheritdoc />
-    /// <exception cref="NotImplementedException">Polling has not been implemented yet.</exception>
-    public Task WaitUntilReadyAsync(Uri baseAddress, TimeSpan timeout, CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// Probes with <see cref="CheckAsync"/> every <see cref="PollInterval"/> and returns as soon as the instance is
+    /// <see cref="KeycloakHealthStatus.Ready"/>. The wait fails early when <see cref="KeycloakHealthStatus.Unhealthy"/>
+    /// is observed three times in a row; any other status resets that count.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> or <see cref="PollInterval"/> is not greater than <see cref="TimeSpan.Zero"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The instance reported <see cref="KeycloakHealthStatus.Unhealthy"/> three times in a row.</exception>
+    /// <exception cref="TimeoutException"><paramref name="timeout"/> elapsed before the instance became ready.</exception>
+    /// <exception cref="OperationCanceledException">The caller's <paramref name="cancellationToken"/> was cancelled.</exception>
+    public async Task WaitUntilReadyAsync(Uri baseAddress, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(PollInterval, TimeSpan.Zero);
+
+        var started = _timeProvider.GetTimestamp();
+        var consecutiveUnhealthy = 0;
+
+        while (true)
+        {
+            var status = await CheckAsync(baseAddress, cancellationToken).ConfigureAwait(false);
+
+            if (status == KeycloakHealthStatus.Ready)
+            {
+                return;
+            }
+
+            consecutiveUnhealthy = status == KeycloakHealthStatus.Unhealthy ? consecutiveUnhealthy + 1 : 0;
+            if (consecutiveUnhealthy >= UnhealthyThreshold)
+            {
+                throw new InvalidOperationException(
+                    $"Keycloak at '{baseAddress}' reported unhealthy {UnhealthyThreshold} times in a row.");
+            }
+
+            var remaining = timeout - _timeProvider.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new TimeoutException(
+                    $"Keycloak at '{baseAddress}' did not become ready within {timeout}. Last observed status: {status}.");
+            }
+
+            // Never sleep past the deadline, so the timeout is enforced close to its nominal value.
+            await Task.Delay(remaining < PollInterval ? remaining : PollInterval, _timeProvider, cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private static Uri BuildReadyUri(Uri baseAddress)

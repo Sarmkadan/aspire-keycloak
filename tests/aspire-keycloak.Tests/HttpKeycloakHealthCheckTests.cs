@@ -86,10 +86,105 @@ public class HttpKeycloakHealthCheckTests
         Assert.Throws<ArgumentNullException>(() => new HttpKeycloakHealthCheck(null!));
     }
 
+    [Fact]
+    public async Task WaitUntilReadyAsync_ReturnsOnceReady()
+    {
+        var keycloak = new ScriptedKeycloak(KeycloakHealthStatus.Unreachable, KeycloakHealthStatus.Starting, KeycloakHealthStatus.Ready);
+
+        await keycloak.CreateCheck().WaitUntilReadyAsync(BaseAddress, TimeSpan.FromSeconds(10));
+
+        Assert.Equal(3, keycloak.Requests);
+    }
+
+    [Fact]
+    public async Task WaitUntilReadyAsync_FailsAfterThreeConsecutiveUnhealthyObservations()
+    {
+        var keycloak = new ScriptedKeycloak(KeycloakHealthStatus.Unhealthy, KeycloakHealthStatus.Unhealthy, KeycloakHealthStatus.Unhealthy, KeycloakHealthStatus.Ready);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => keycloak.CreateCheck().WaitUntilReadyAsync(BaseAddress, TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(3, keycloak.Requests);
+    }
+
+    [Fact]
+    public async Task WaitUntilReadyAsync_ResetsUnhealthyCountOnOtherStatus()
+    {
+        var keycloak = new ScriptedKeycloak(
+            KeycloakHealthStatus.Unhealthy,
+            KeycloakHealthStatus.Unhealthy,
+            KeycloakHealthStatus.Starting,
+            KeycloakHealthStatus.Unhealthy,
+            KeycloakHealthStatus.Unhealthy,
+            KeycloakHealthStatus.Ready);
+
+        await keycloak.CreateCheck().WaitUntilReadyAsync(BaseAddress, TimeSpan.FromSeconds(10));
+
+        Assert.Equal(6, keycloak.Requests);
+    }
+
+    [Fact]
+    public async Task WaitUntilReadyAsync_TimesOutWithAddressAndLastStatus()
+    {
+        var keycloak = new ScriptedKeycloak(KeycloakHealthStatus.Starting);
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => keycloak.CreateCheck().WaitUntilReadyAsync(BaseAddress, TimeSpan.FromMilliseconds(100)));
+
+        Assert.Contains(BaseAddress.ToString(), ex.Message);
+        Assert.Contains("Starting", ex.Message);
+    }
+
+    [Fact]
+    public async Task WaitUntilReadyAsync_PropagatesCancellation()
+    {
+        var keycloak = new ScriptedKeycloak(KeycloakHealthStatus.Starting);
+        var check = keycloak.CreateCheck(pollInterval: TimeSpan.FromMinutes(1));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.WaitUntilReadyAsync(BaseAddress, TimeSpan.FromMinutes(5), cts.Token));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task WaitUntilReadyAsync_RejectsNonPositiveTimeout(int seconds)
+    {
+        var keycloak = new ScriptedKeycloak(KeycloakHealthStatus.Ready);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => keycloak.CreateCheck().WaitUntilReadyAsync(BaseAddress, TimeSpan.FromSeconds(seconds)));
+    }
+
     private static HttpKeycloakHealthCheck CreateCheck(Func<HttpRequestMessage, HttpResponseMessage> respond)
     {
         var httpClient = new HttpClient(new StubHttpMessageHandler(respond));
-        return new HttpKeycloakHealthCheck(httpClient);
+        return new HttpKeycloakHealthCheck(httpClient) { PollInterval = TimeSpan.FromMilliseconds(5) };
+    }
+
+    /// <summary>
+    /// Answers each probe with the next scripted status; the last status repeats once the script runs out.
+    /// </summary>
+    private sealed class ScriptedKeycloak(params KeycloakHealthStatus[] statuses)
+    {
+        public int Requests { get; private set; }
+
+        public HttpKeycloakHealthCheck CreateCheck(TimeSpan? pollInterval = null)
+        {
+            var httpClient = new HttpClient(new StubHttpMessageHandler(_ => Respond()));
+            return new HttpKeycloakHealthCheck(httpClient) { PollInterval = pollInterval ?? TimeSpan.FromMilliseconds(5) };
+        }
+
+        private HttpResponseMessage Respond()
+        {
+            var status = statuses[Math.Min(Requests, statuses.Length - 1)];
+            Requests++;
+
+            return status switch
+            {
+                KeycloakHealthStatus.Ready => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"status":"UP"}""", Encoding.UTF8, "application/json") },
+                KeycloakHealthStatus.Starting => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("""{"status":"DOWN"}""", Encoding.UTF8, "application/json") },
+                KeycloakHealthStatus.Unhealthy => new HttpResponseMessage(HttpStatusCode.InternalServerError),
+                _ => throw new HttpRequestException("connection refused"),
+            };
+        }
     }
 
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
