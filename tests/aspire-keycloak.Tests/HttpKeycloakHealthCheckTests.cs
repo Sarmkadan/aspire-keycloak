@@ -57,19 +57,21 @@ public class HttpKeycloakHealthCheckTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.CheckAsync(BaseAddress, cts.Token));
     }
 
-    [Fact]
-    public async Task CheckAsync_RequestsReadyEndpointUnderPathPrefix()
+    [Theory]
+    [InlineData("http://localhost:8080")]
+    [InlineData("http://localhost:8080/")]
+    [InlineData("http://localhost:8080/auth")]
+    [InlineData("http://localhost:8080/auth/")]
+    public async Task CheckAsync_RequestsReadyEndpointRelativeToBase(string baseAddress)
     {
-        Uri? requested = null;
-        var check = CreateCheck(request =>
-        {
-            requested = request.RequestUri;
-            return new HttpResponseMessage(HttpStatusCode.OK);
-        });
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var check = new HttpKeycloakHealthCheck(new HttpClient(handler));
 
-        await check.CheckAsync(new Uri("http://localhost:8080/auth"));
+        await check.CheckAsync(new Uri(baseAddress));
 
-        Assert.Equal(new Uri("http://localhost:8080/auth/health/ready"), requested);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal(new Uri(new Uri(baseAddress.TrimEnd('/') + "/"), "health/ready"), request.RequestUri);
     }
 
     [Fact]
@@ -187,11 +189,4 @@ public class HttpKeycloakHealthCheckTests
         }
     }
 
-    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            return Task.FromResult(respond(request));
-        }
-    }
 }
