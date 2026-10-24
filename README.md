@@ -108,6 +108,77 @@ var generatedAdmin = new KeycloakOptions();
 | `Realms` | `IList<KeycloakRealmDefinition>` | empty list | Realms created or updated after the instance is healthy. |
 | `StartupTimeout` | `TimeSpan` | `120` seconds | How long the health check waits for readiness before the resource fails. |
 
+## Readiness and health checks
+
+A container being up does not mean Keycloak can serve requests, so the resource waits for readiness before it touches the Admin API. The wait is done by `IKeycloakHealthCheck`, whose default implementation (`HttpKeycloakHealthCheck`) probes `GET {base}/health/ready`.
+
+The probe only works when Keycloak's health endpoints are enabled. The resource sets `KC_HEALTH_ENABLED=true` on the container, so you do not need to configure it yourself.
+
+### Health status values
+
+`CheckAsync` maps one probe to a `KeycloakHealthStatus`:
+
+- `Unreachable`: no HTTP response was received. This covers transport failures and the client's own request timeout. The instance is not listening yet, or cannot be reached.
+- `Starting`: the endpoint returned HTTP 503 and the body reports `"status":"DOWN"`. Keycloak is up but still starting, for example while it runs database migrations.
+- `Ready`: the endpoint returned a success status and the body does not report `DOWN`. The instance can serve requests.
+- `Unhealthy`: any other result. That includes a success status whose body reports `DOWN`, a 503 without a `DOWN` body, and other error codes. A non-JSON body is treated as carrying no status, so the HTTP status code decides the outcome.
+
+### How `WaitUntilReadyAsync` waits
+
+`WaitUntilReadyAsync` calls `CheckAsync` repeatedly, once per second by default, and returns as soon as the status is `Ready`. Any other status keeps it polling, with two exceptions:
+
+- If `Unhealthy` is observed three times in a row, it throws `InvalidOperationException` and stops early. Any other status resets that count.
+- If the timeout elapses, it throws `TimeoutException`. The message includes the base address and the last observed status.
+
+The timeout is `KeycloakOptions.StartupTimeout`, which defaults to 120 seconds. Raise it on slow machines, as shown below.
+
+```csharp
+// Slow CI runners often need more time for the first start and migrations.
+var keycloakOptions = new KeycloakOptions
+{
+    StartupTimeout = TimeSpan.FromMinutes(5),
+};
+```
+
+### Startup order
+
+The resource runs its startup steps in this order:
+
+1. The container starts.
+2. The health check waits until `/health/ready` reports `Ready`.
+3. Realms and clients are provisioned in declaration order.
+4. Dependents are released. Projects that declare `.WaitFor(keycloak)` start only after step 3.
+
+### Consuming the connection string
+
+The API receives `ConnectionStrings:keycloak` in the form `Endpoint=...;Realm=...;ClientId=...`. Parse it with `KeycloakConnectionString.Parse` and use the `Authority` property, which is `{Endpoint}/realms/{Realm}`.
+
+```csharp
+using Aspire.Hosting.Keycloak;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var connectionString = builder.Configuration.GetConnectionString("keycloak")
+    ?? throw new InvalidOperationException("ConnectionStrings:keycloak is not set.");
+var keycloak = KeycloakConnectionString.Parse(connectionString);
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = keycloak.Authority.AbsoluteUri;
+    });
+```
+
+`Parse` throws `FormatException` when `Endpoint` or `Realm` is missing, or when `Endpoint` is not an absolute URI. Use `TryParse` if you prefer to handle that case without an exception.
+
+## Troubleshooting
+
+- **Timeout on first run (image pull):** the first start downloads the Keycloak image, and the first boot can take longer than the default 120 seconds on a slow network or disk. Pre-pull the image with `docker pull quay.io/keycloak/keycloak:26.0`, or raise `StartupTimeout` as shown above.
+- **503 `Starting` for a long time:** Keycloak is still starting, usually running database migrations. The health check keeps polling while the status is `Starting`, so wait for the migrations to finish. If it never leaves `Starting`, check the Keycloak container logs for errors.
+- **401 from the Admin API:** the admin token request was rejected, so `AdminUsername` or `AdminPassword` does not match the Keycloak instance. Check the values passed to `WithAdminCredentials` or the defaults in `KeycloakOptions`. If the instance was started earlier with other credentials, those credentials still apply.
+
 ## Installation
 
 ```bash
