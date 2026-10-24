@@ -233,12 +233,125 @@ public class HttpKeycloakRealmProvisionerTests
     }
 
     [Fact]
-    public async Task ImportRealmAsync_IsNotImplementedYet()
+    public async Task ImportRealmAsync_ThrowsFileNotFoundExceptionWhenFileIsMissing()
     {
         var provisioner = CreateProvisioner(_ => throw new InvalidOperationException("should not be called"));
+        var missingPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "missing-realm.json");
 
-        await Assert.ThrowsAsync<NotImplementedException>(() =>
-            provisioner.ImportRealmAsync(BaseAddress, "realm.json"));
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, missingPath));
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_ThrowsInvalidDataExceptionWhenRealmPropertyIsMissing()
+    {
+        using var export = new TempExportFile("""{"displayName":"Tenant A"}""");
+        var provisioner = CreateProvisioner(_ => throw new InvalidOperationException("should not be called"));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath));
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_PostsFileContentWhenRealmIsMissing()
+    {
+        var json = CreateExportJson();
+        using var export = new TempExportFile(json);
+        var (provisioner, requests) = CreateRecordingProvisioner(request =>
+            request.Method == HttpMethod.Get
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.Created));
+
+        await provisioner.ImportRealmAsync(BaseAddress, export.FilePath);
+
+        Assert.Collection(
+            requests,
+            lookup =>
+            {
+                Assert.Equal(HttpMethod.Get, lookup.Method);
+                Assert.Equal("/admin/realms/tenant-a", lookup.Target);
+            },
+            post =>
+            {
+                Assert.Equal(HttpMethod.Post, post.Method);
+                Assert.Equal("/admin/realms", post.Target);
+                Assert.Equal(json, post.Body);
+            });
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_LeavesExistingRealmUntouchedWhenNotOverwriting()
+    {
+        using var export = new TempExportFile(CreateExportJson());
+        var (provisioner, requests) = CreateRecordingProvisioner(_ => ExistingRealm());
+
+        await provisioner.ImportRealmAsync(BaseAddress, export.FilePath, overwrite: false);
+
+        var request = Assert.Single(requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_DeletesExistingRealmBeforePostingWhenOverwriting()
+    {
+        var json = CreateExportJson();
+        using var export = new TempExportFile(json);
+        var (provisioner, requests) = CreateRecordingProvisioner(request =>
+            request.Method == HttpMethod.Get
+                ? ExistingRealm()
+                : new HttpResponseMessage(request.Method == HttpMethod.Post ? HttpStatusCode.Created : HttpStatusCode.NoContent));
+
+        await provisioner.ImportRealmAsync(BaseAddress, export.FilePath, overwrite: true);
+
+        Assert.Collection(
+            requests,
+            lookup => Assert.Equal(HttpMethod.Get, lookup.Method),
+            delete =>
+            {
+                Assert.Equal(HttpMethod.Delete, delete.Method);
+                Assert.Equal("/admin/realms/tenant-a", delete.Target);
+            },
+            post =>
+            {
+                Assert.Equal(HttpMethod.Post, post.Method);
+                Assert.Equal(json, post.Body);
+            });
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_ThrowsHttpRequestExceptionWithStatusAndRealmWhenPostFails()
+    {
+        using var export = new TempExportFile(CreateExportJson());
+        var provisioner = CreateProvisioner(request =>
+            request.Method == HttpMethod.Get
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : JsonResponse(HttpStatusCode.Conflict, """{"errorMessage":"conflict"}"""));
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath));
+
+        Assert.Equal(HttpStatusCode.Conflict, exception.StatusCode);
+        Assert.Contains("409", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("tenant-a", exception.Message, StringComparison.Ordinal);
+    }
+
+    private static string CreateExportJson() => """{"realm":"tenant-a","enabled":true,"displayName":"Tenant A"}""";
+
+    // Writes a realm export into a fresh temp directory and removes it on disposal.
+    private sealed class TempExportFile : IDisposable
+    {
+        private readonly string _directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+
+        public TempExportFile(string content)
+        {
+            Directory.CreateDirectory(_directory);
+            FilePath = Path.Combine(_directory, "realm-export.json");
+            File.WriteAllText(FilePath, content, Encoding.UTF8);
+        }
+
+        public string FilePath { get; }
+
+        public void Dispose() => Directory.Delete(_directory, recursive: true);
     }
 
     private static KeycloakRealmDefinition CreateRealm() => new("tenant-a") { DisplayName = "Tenant A" };

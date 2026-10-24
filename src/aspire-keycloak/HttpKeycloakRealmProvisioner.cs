@@ -77,9 +77,54 @@ public sealed class HttpKeycloakRealmProvisioner : IKeycloakRealmProvisioner
     }
 
     /// <inheritdoc />
-    /// <exception cref="NotImplementedException">Realm import is not implemented yet.</exception>
-    public Task ImportRealmAsync(Uri baseAddress, string exportFilePath, bool overwrite = false, CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException();
+    /// <remarks>
+    /// Reads the realm name from the top-level <c>realm</c> property of the export file and checks <c>GET {baseAddress}/admin/realms/{name}</c>.
+    /// If the realm exists and <paramref name="overwrite"/> is <see langword="false"/>, nothing is changed. If it exists and
+    /// <paramref name="overwrite"/> is <see langword="true"/>, it is deleted with <c>DELETE</c> first. The file content is then
+    /// posted unchanged to <c>POST {baseAddress}/admin/realms</c>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="exportFilePath"/> is <see langword="null"/>, empty, or white space.</exception>
+    /// <exception cref="FileNotFoundException">No file exists at <paramref name="exportFilePath"/>.</exception>
+    /// <exception cref="InvalidDataException">The file is not a JSON object with a non-empty string <c>realm</c> property.</exception>
+    /// <exception cref="HttpRequestException">The Admin REST API returned a non-success status code; the message includes the status code and realm name.</exception>
+    /// <exception cref="OperationCanceledException">The caller's <paramref name="cancellationToken"/> was cancelled.</exception>
+    public async Task ImportRealmAsync(Uri baseAddress, string exportFilePath, bool overwrite = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        ArgumentException.ThrowIfNullOrWhiteSpace(exportFilePath);
+
+        if (!File.Exists(exportFilePath))
+        {
+            throw new FileNotFoundException("Realm export file was not found.", exportFilePath);
+        }
+
+        var content = await File.ReadAllTextAsync(exportFilePath, cancellationToken).ConfigureAwait(false);
+        var realmName = ReadRealmName(content);
+
+        var token = await _tokenClient.GetAccessTokenAsync(baseAddress, cancellationToken).ConfigureAwait(false);
+        var realmUri = BuildAdminUri(baseAddress, $"{AdminRealmsPath}/{Uri.EscapeDataString(realmName)}");
+
+        using var existing = await _httpClient.SendAsync(CreateAuthorizedRequest(HttpMethod.Get, realmUri, token), cancellationToken).ConfigureAwait(false);
+        if (existing.StatusCode != HttpStatusCode.NotFound)
+        {
+            EnsureSuccess(existing, realmName, "read realm");
+
+            if (!overwrite)
+            {
+                return;
+            }
+
+            using var deleted = await _httpClient.SendAsync(CreateAuthorizedRequest(HttpMethod.Delete, realmUri, token), cancellationToken).ConfigureAwait(false);
+            EnsureSuccess(deleted, realmName, "delete realm");
+        }
+
+        using var importRequest = CreateAuthorizedRequest(HttpMethod.Post, BuildAdminUri(baseAddress, AdminRealmsPath), token);
+        importRequest.Content = new StringContent(content, Encoding.UTF8, JsonMediaType);
+
+        using var imported = await _httpClient.SendAsync(importRequest, cancellationToken).ConfigureAwait(false);
+        EnsureSuccess(imported, realmName, "import realm");
+    }
 
     /// <inheritdoc />
     /// <remarks>
@@ -187,6 +232,22 @@ public sealed class HttpKeycloakRealmProvisioner : IKeycloakRealmProvisioner
             $"Keycloak Admin API failed to {operation} in realm '{realmName}': {(int)response.StatusCode} {response.ReasonPhrase}.",
             null,
             response.StatusCode);
+    }
+
+    private static string ReadRealmName(string content)
+    {
+        using var document = JsonDocument.Parse(content);
+        var root = document.RootElement;
+
+        if (root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty(RealmProperty, out var nameElement)
+            && nameElement.ValueKind == JsonValueKind.String
+            && nameElement.GetString() is { Length: > 0 } realmName)
+        {
+            return realmName;
+        }
+
+        throw new InvalidDataException("Realm export file does not contain a non-empty string 'realm' property.");
     }
 
     private static JsonObject CreateRealmBody(KeycloakRealmDefinition realm) => new()
