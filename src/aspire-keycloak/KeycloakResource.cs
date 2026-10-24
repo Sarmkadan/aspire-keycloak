@@ -88,9 +88,19 @@ public sealed class KeycloakResource : IKeycloakResource
     }
 
     /// <inheritdoc />
-    public Task<string> GetConnectionStringAsync(string realmName, string? clientId = null, CancellationToken cancellationToken = default)
+    public async Task<string> GetConnectionStringAsync(string realmName, string? clientId = null, CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        ArgumentException.ThrowIfNullOrWhiteSpace(realmName);
+
+        var baseAddress = await GetBaseAddressAsync(cancellationToken).ConfigureAwait(false);
+
+        // Keep any path prefix (e.g. /auth) but drop the trailing slash so the endpoint has a single canonical form.
+        var endpoint = baseAddress.GetLeftPart(UriPartial.Authority) + baseAddress.AbsolutePath.TrimEnd('/');
+        var connectionString = $"Endpoint={endpoint};Realm={realmName}";
+
+        return string.IsNullOrWhiteSpace(clientId)
+            ? connectionString
+            : $"{connectionString};ClientId={clientId}";
     }
 
     /// <summary>
