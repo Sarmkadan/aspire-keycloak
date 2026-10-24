@@ -39,6 +39,42 @@ public sealed class KeycloakRealmDefinition
     /// Optional path to a realm export JSON file that is imported instead of the declarative settings.
     /// </summary>
     public string? ImportFilePath { get; set; }
+
+    /// <summary>
+    /// Validates the realm definition and every client it declares.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The definition is inconsistent. The message always names the realm.
+    /// </exception>
+    public void Validate()
+    {
+        var clientIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var client in Clients)
+        {
+            if (!clientIds.Add(client.ClientId))
+            {
+                throw new InvalidOperationException($"Realm '{Name}' declares client '{client.ClientId}' more than once.");
+            }
+        }
+
+        if (!string.IsNullOrEmpty(ImportFilePath) && Clients.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Realm '{Name}' sets ImportFilePath and also declares clients. The import replaces declarative settings, so use one or the other.");
+        }
+
+        foreach (var client in Clients)
+        {
+            try
+            {
+                client.Validate();
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new InvalidOperationException($"Realm '{Name}': {ex.Message}", ex);
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -75,4 +111,36 @@ public sealed class KeycloakClientDefinition
     /// Allowed web origins for CORS.
     /// </summary>
     public IList<string> WebOrigins { get; } = [];
+
+    /// <summary>
+    /// Validates the client's redirect URIs and web origins.
+    /// </summary>
+    /// <remarks>
+    /// A redirect URI must be an absolute URI or a wildcard pattern ending in <c>*</c>.
+    /// A web origin must be an absolute URI, <c>+</c>, or <c>*</c>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">A redirect URI or web origin is malformed.</exception>
+    public void Validate()
+    {
+        foreach (var redirectUri in RedirectUris)
+        {
+            if (!redirectUri.EndsWith('*') && !IsAbsoluteUri(redirectUri))
+            {
+                throw new InvalidOperationException(
+                    $"Client '{ClientId}' has redirect URI '{redirectUri}' that is neither an absolute URI nor a wildcard pattern ending in '*'.");
+            }
+        }
+
+        foreach (var webOrigin in WebOrigins)
+        {
+            if (webOrigin is not ("+" or "*") && !IsAbsoluteUri(webOrigin))
+            {
+                throw new InvalidOperationException(
+                    $"Client '{ClientId}' has web origin '{webOrigin}' that is neither an absolute URI, '+', nor '*'.");
+            }
+        }
+    }
+
+    // File URIs are excluded: on Unix, UriKind.Absolute also accepts rooted paths such as "/callback".
+    private static bool IsAbsoluteUri(string? value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) && !uri.IsFile;
 }
