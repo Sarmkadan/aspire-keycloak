@@ -9,6 +9,7 @@ public sealed class KeycloakResource : IKeycloakResource
     private readonly IKeycloakHealthCheck _healthCheck;
     private readonly IKeycloakRealmProvisioner _provisioner;
     private Uri? _baseAddress;
+    private bool _initialized;
 
     /// <summary>
     /// Creates a Keycloak resource.
@@ -106,12 +107,39 @@ public sealed class KeycloakResource : IKeycloakResource
     /// <summary>
     /// Waits for the instance to become ready and applies every realm in <see cref="KeycloakOptions.Realms"/>.
     /// Intended to be invoked from an Aspire lifecycle hook after the container has started.
+    /// Subsequent calls after a successful initialization are no-ops.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public Task InitializeAsync(CancellationToken cancellationToken = default)
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        _ = _healthCheck;
-        _ = _provisioner;
-        throw new NotImplementedException();
+        if (_initialized)
+        {
+            return;
+        }
+
+        var baseAddress = await GetBaseAddressAsync(cancellationToken).ConfigureAwait(false);
+
+        await _healthCheck
+            .WaitUntilReadyAsync(baseAddress, Options.StartupTimeout, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Realms are applied sequentially, in declaration order, so that later definitions can rely on earlier ones.
+        foreach (var realm in Options.Realms)
+        {
+            if (!string.IsNullOrEmpty(realm.ImportFilePath))
+            {
+                await _provisioner
+                    .ImportRealmAsync(baseAddress, realm.ImportFilePath, overwrite: true, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await _provisioner
+                    .EnsureRealmAsync(baseAddress, realm, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        _initialized = true;
     }
 }
