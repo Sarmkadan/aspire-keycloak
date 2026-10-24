@@ -13,6 +13,14 @@ public class KeycloakContainerArgumentsTests
     }
 
     [Fact]
+    public void GetImageReference_DefaultOptions_UsesKeycloak26()
+    {
+        var options = new KeycloakOptions();
+
+        Assert.Equal("quay.io/keycloak/keycloak:26.0", KeycloakContainerArguments.GetImageReference(options));
+    }
+
+    [Fact]
     public void GetCommandArguments_DevelopmentMode_UsesStartDev()
     {
         var options = new KeycloakOptions { DevelopmentMode = true };
@@ -43,6 +51,36 @@ public class KeycloakContainerArgumentsTests
         Assert.False(env.ContainsKey("KC_HOSTNAME_PORT"));
         Assert.False(env.ContainsKey("KC_HTTP_ENABLED"));
         Assert.False(env.ContainsKey("KC_HOSTNAME_STRICT"));
+    }
+
+    [Fact]
+    public void GetEnvironmentVariables_HealthEnabled_InBothModes()
+    {
+        var devEnv = KeycloakContainerArguments.GetEnvironmentVariables(new KeycloakOptions { DevelopmentMode = true }, "pw-test");
+        var prodEnv = KeycloakContainerArguments.GetEnvironmentVariables(new KeycloakOptions { DevelopmentMode = false }, "pw-test");
+
+        Assert.Equal("true", devEnv["KC_HEALTH_ENABLED"]);
+        Assert.Equal("true", prodEnv["KC_HEALTH_ENABLED"]);
+    }
+
+    [Fact]
+    public void GetEnvironmentVariables_UsesAdminUsernameFromOptions_InProductionMode()
+    {
+        var options = new KeycloakOptions { AdminUsername = "root", DevelopmentMode = false };
+
+        var env = KeycloakContainerArguments.GetEnvironmentVariables(options, "pw-test");
+
+        Assert.Equal("root", env["KC_BOOTSTRAP_ADMIN_USERNAME"]);
+    }
+
+    [Fact]
+    public void GetEnvironmentVariables_UsesPasswordArgument_NotOptionsAdminPassword()
+    {
+        var options = new KeycloakOptions { AdminPassword = "configured-pw" };
+
+        var env = KeycloakContainerArguments.GetEnvironmentVariables(options, "resolved-pw");
+
+        Assert.Equal("resolved-pw", env["KC_BOOTSTRAP_ADMIN_PASSWORD"]);
     }
 
     [Fact]
