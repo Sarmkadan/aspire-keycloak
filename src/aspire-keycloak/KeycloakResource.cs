@@ -72,9 +72,19 @@ public sealed class KeycloakResource : IKeycloakResource
     }
 
     /// <inheritdoc />
-    public Task<Uri> GetAuthorityAsync(string realmName, CancellationToken cancellationToken = default)
+    public async Task<Uri> GetAuthorityAsync(string realmName, CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        ArgumentException.ThrowIfNullOrWhiteSpace(realmName);
+
+        var baseAddress = await GetBaseAddressAsync(cancellationToken).ConfigureAwait(false);
+
+        // A base without a trailing slash (e.g. http://host/auth) would make Uri drop its last segment,
+        // so normalize it before appending the realm path.
+        var root = baseAddress.AbsolutePath.EndsWith('/')
+            ? baseAddress
+            : new UriBuilder(baseAddress) { Path = baseAddress.AbsolutePath + "/" }.Uri;
+
+        return new Uri(root, $"realms/{Uri.EscapeDataString(realmName)}");
     }
 
     /// <inheritdoc />
