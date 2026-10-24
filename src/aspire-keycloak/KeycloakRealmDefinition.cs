@@ -5,13 +5,30 @@ namespace Aspire.Hosting.Keycloak;
 /// </summary>
 public sealed class KeycloakRealmDefinition
 {
+    private const int MaxNameLength = 255;
+
     /// <summary>
     /// Creates a realm definition.
     /// </summary>
     /// <param name="name">Realm name (used as the realm id and in issuer URLs).</param>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="name"/> is empty or whitespace, contains <c>/</c>, <c>?</c>, <c>#</c>, <c>\</c> or whitespace,
+    /// or is longer than 255 characters.
+    /// </exception>
     public KeycloakRealmDefinition(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (name.Any(c => char.IsWhiteSpace(c) || c is '/' or '?' or '#' or '\\'))
+        {
+            throw new ArgumentException("Realm name must not contain '/', '\\', '?', '#' or whitespace.", nameof(name));
+        }
+
+        if (name.Length > MaxNameLength)
+        {
+            throw new ArgumentException($"Realm name must not exceed {MaxNameLength} characters.", nameof(name));
+        }
+
         Name = name;
     }
 
@@ -35,10 +52,26 @@ public sealed class KeycloakRealmDefinition
     /// </summary>
     public IList<KeycloakClientDefinition> Clients { get; } = [];
 
+    private string? _importFilePath;
+
     /// <summary>
     /// Optional path to a realm export JSON file that is imported instead of the declarative settings.
+    /// <c>null</c> means no import.
     /// </summary>
-    public string? ImportFilePath { get; set; }
+    /// <exception cref="ArgumentException">The value is empty or whitespace-only.</exception>
+    public string? ImportFilePath
+    {
+        get => _importFilePath;
+        set
+        {
+            if (value is not null && string.IsNullOrWhiteSpace(value))
+            {
+                throw new ArgumentException("Import file path must not be empty or whitespace. Use null for no import.", nameof(value));
+            }
+
+            _importFilePath = value;
+        }
+    }
 
     /// <summary>
     /// Validates the realm definition and every client it declares.
@@ -82,13 +115,30 @@ public sealed class KeycloakRealmDefinition
 /// </summary>
 public sealed class KeycloakClientDefinition
 {
+    private const int MaxClientIdLength = 255;
+
     /// <summary>
     /// Creates a client definition.
     /// </summary>
     /// <param name="clientId">OIDC client id.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="clientId"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="clientId"/> is empty or whitespace, contains whitespace,
+    /// or is longer than 255 characters.
+    /// </exception>
     public KeycloakClientDefinition(string clientId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        if (clientId.Any(char.IsWhiteSpace))
+        {
+            throw new ArgumentException("Client id must not contain whitespace.", nameof(clientId));
+        }
+
+        if (clientId.Length > MaxClientIdLength)
+        {
+            throw new ArgumentException($"Client id must not exceed {MaxClientIdLength} characters.", nameof(clientId));
+        }
+
         ClientId = clientId;
     }
 
