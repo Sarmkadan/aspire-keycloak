@@ -1,0 +1,133 @@
+using System.Text.Json;
+
+namespace Aspire.Hosting.Keycloak;
+
+/// <summary>
+/// Obtains admin access tokens from the Keycloak <c>master</c> realm via the <c>admin-cli</c> password grant,
+/// and caches the most recent token in memory until shortly before it expires.
+/// </summary>
+public sealed class KeycloakAdminTokenClient
+{
+    private const string TokenPath = "realms/master/protocol/openid-connect/token";
+    private const string AdminClientId = "admin-cli";
+    private static readonly TimeSpan RefreshMargin = TimeSpan.FromSeconds(30);
+
+    private readonly HttpClient _httpClient;
+    private readonly KeycloakOptions _options;
+    private readonly TimeProvider _timeProvider;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private Uri? _cachedBaseAddress;
+    private string? _cachedToken;
+    private DateTimeOffset _refreshAt;
+
+    /// <summary>
+    /// Creates an admin token client.
+    /// </summary>
+    /// <param name="httpClient">Client used to call the Keycloak token endpoint.</param>
+    /// <param name="options">Options supplying the admin username and password.</param>
+    /// <param name="timeProvider">Clock used to decide when a cached token must be refreshed; defaults to <see cref="TimeProvider.System"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    public KeycloakAdminTokenClient(HttpClient httpClient, KeycloakOptions options, TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        ArgumentNullException.ThrowIfNull(options);
+
+        _httpClient = httpClient;
+        _options = options;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// Returns a valid admin access token for the Keycloak instance at <paramref name="baseAddress"/>.
+    /// A cached token is returned while it has more than 30 seconds left to live; otherwise a new one is requested.
+    /// </summary>
+    /// <param name="baseAddress">Absolute base address of the Keycloak server (for example <c>http://localhost:8080</c>).</param>
+    /// <param name="cancellationToken">Token that cancels the wait for the lock and the token request.</param>
+    /// <returns>The access token string.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="KeycloakOptions.AdminPassword"/> is <see langword="null"/>, or the token response lacks <c>access_token</c> or <c>expires_in</c>.</exception>
+    /// <exception cref="HttpRequestException">The token endpoint returned a non-success status code.</exception>
+    /// <exception cref="OperationCanceledException">The caller's <paramref name="cancellationToken"/> was cancelled.</exception>
+    public async Task<string> GetAccessTokenAsync(Uri baseAddress, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        if (!baseAddress.IsAbsoluteUri)
+        {
+            throw new ArgumentException("Base address must be an absolute URI.", nameof(baseAddress));
+        }
+
+        if (_options.AdminPassword is null)
+        {
+            throw new InvalidOperationException("KeycloakOptions.AdminPassword must be set before requesting an admin token.");
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var now = _timeProvider.GetUtcNow();
+            if (_cachedToken is not null && baseAddress == _cachedBaseAddress && now < _refreshAt)
+            {
+                return _cachedToken;
+            }
+
+            var (token, refreshAt) = await RequestTokenAsync(baseAddress, _options.AdminPassword, now, cancellationToken).ConfigureAwait(false);
+
+            _cachedBaseAddress = baseAddress;
+            _cachedToken = token;
+            _refreshAt = refreshAt;
+            return token;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<(string Token, DateTimeOffset RefreshAt)> RequestTokenAsync(
+        Uri baseAddress,
+        string password,
+        DateTimeOffset requestedAt,
+        CancellationToken cancellationToken)
+    {
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "password",
+            ["client_id"] = AdminClientId,
+            ["username"] = _options.AdminUsername,
+            ["password"] = password,
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Post, BuildTokenUri(baseAddress)) { Content = form };
+        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var root = document.RootElement;
+
+        if (!root.TryGetProperty("access_token", out var tokenElement) || tokenElement.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidOperationException("Keycloak token response does not contain an access_token string.");
+        }
+
+        if (!root.TryGetProperty("expires_in", out var expiresElement) || !expiresElement.TryGetInt64(out var expiresInSeconds))
+        {
+            throw new InvalidOperationException("Keycloak token response does not contain an integer expires_in value.");
+        }
+
+        // The token is issued no earlier than the request was sent, so measuring from requestedAt is the conservative choice.
+        var refreshAt = requestedAt + TimeSpan.FromSeconds(expiresInSeconds) - RefreshMargin;
+        return (tokenElement.GetString()!, refreshAt);
+    }
+
+    private static Uri BuildTokenUri(Uri baseAddress)
+    {
+        // Keep a path prefix (e.g. /auth): without a trailing slash, Uri would replace the last segment.
+        var root = baseAddress.AbsolutePath.EndsWith('/')
+            ? baseAddress
+            : new UriBuilder(baseAddress) { Path = baseAddress.AbsolutePath + "/" }.Uri;
+
+        return new Uri(root, TokenPath);
+    }
+}
