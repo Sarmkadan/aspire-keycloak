@@ -1,0 +1,120 @@
+using System.Net;
+using System.Text.Json;
+
+namespace Aspire.Hosting.Keycloak;
+
+/// <summary>
+/// <see cref="IKeycloakHealthCheck"/> implementation that probes <c>{baseAddress}/health/ready</c> over HTTP.
+/// </summary>
+public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
+{
+    private const string ReadyPath = "health/ready";
+    private const string DownStatus = "DOWN";
+
+    private readonly HttpClient _httpClient;
+    private readonly TimeProvider _timeProvider;
+
+    /// <summary>
+    /// Creates an HTTP-based health check.
+    /// </summary>
+    /// <param name="httpClient">Client used to call the Keycloak management endpoints.</param>
+    /// <param name="timeProvider">Clock used when polling; defaults to <see cref="TimeProvider.System"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> is <see langword="null"/>.</exception>
+    public HttpKeycloakHealthCheck(HttpClient httpClient, TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+
+        _httpClient = httpClient;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Maps the response of <c>/health/ready</c> as follows: a transport failure or client-side timeout is
+    /// <see cref="KeycloakHealthStatus.Unreachable"/>; a success is <see cref="KeycloakHealthStatus.Ready"/>
+    /// unless the body reports <c>"status":"DOWN"</c>; a 503 reporting <c>DOWN</c> is <see cref="KeycloakHealthStatus.Starting"/>;
+    /// anything else is <see cref="KeycloakHealthStatus.Unhealthy"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI.</exception>
+    /// <exception cref="OperationCanceledException">The caller's <paramref name="cancellationToken"/> was cancelled.</exception>
+    public async Task<KeycloakHealthStatus> CheckAsync(Uri baseAddress, CancellationToken cancellationToken = default)
+    {
+        var requestUri = BuildReadyUri(baseAddress);
+
+        try
+        {
+            using var response = await _httpClient.GetAsync(requestUri, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var reportsDown = ReportsDown(body);
+
+            if (response.IsSuccessStatusCode)
+            {
+                return reportsDown ? KeycloakHealthStatus.Unhealthy : KeycloakHealthStatus.Ready;
+            }
+
+            if (response.StatusCode == HttpStatusCode.ServiceUnavailable && reportsDown)
+            {
+                return KeycloakHealthStatus.Starting;
+            }
+
+            return KeycloakHealthStatus.Unhealthy;
+        }
+        catch (HttpRequestException)
+        {
+            return KeycloakHealthStatus.Unreachable;
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // HttpClient raises TaskCanceledException on its own timeout; only the caller's token should propagate.
+            return KeycloakHealthStatus.Unreachable;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="NotImplementedException">Polling has not been implemented yet.</exception>
+    public Task WaitUntilReadyAsync(Uri baseAddress, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        throw new NotImplementedException();
+    }
+
+    private static Uri BuildReadyUri(Uri baseAddress)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        if (!baseAddress.IsAbsoluteUri)
+        {
+            throw new ArgumentException("Base address must be an absolute URI.", nameof(baseAddress));
+        }
+
+        // Keep a path prefix (e.g. /auth): without a trailing slash, Uri would replace the last segment.
+        var root = baseAddress.AbsolutePath.EndsWith('/')
+            ? baseAddress
+            : new UriBuilder(baseAddress) { Path = baseAddress.AbsolutePath + "/" }.Uri;
+
+        return new Uri(root, ReadyPath);
+    }
+
+    private static bool ReportsDown(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("status", out var status)
+                && status.ValueKind == JsonValueKind.String
+                && status.GetString() == DownStatus;
+        }
+        catch (JsonException)
+        {
+            // A non-JSON body carries no status; the HTTP status code alone decides the outcome.
+            return false;
+        }
+    }
+}
