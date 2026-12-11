@@ -141,4 +141,68 @@ public class KeycloakServiceCollectionExtensionsTests
 
         Assert.Throws<ArgumentNullException>(() => services.AddKeycloakServices<FakeHealthCheck, FakeProvisioner>(null!));
     }
+
+    [Fact]
+    public void AddKeycloakServices_InvalidHttpPort_FailureNamesPropertyAndValue()
+    {
+        var services = new ServiceCollection();
+        services.AddKeycloakServices(o => o.HttpPort = 70000);
+        using var provider = services.BuildServiceProvider();
+
+        var ex = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<KeycloakOptions>());
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.StartsWith("Invalid KeycloakOptions", failure, StringComparison.Ordinal);
+        Assert.Contains("HttpPort", failure, StringComparison.Ordinal);
+        Assert.Contains("70000", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddKeycloakServices_DuplicateClient_FailureNamesRealmAndClient()
+    {
+        var realm = new KeycloakRealmDefinition("shop");
+        realm.Clients.Add(new KeycloakClientDefinition("web"));
+        realm.Clients.Add(new KeycloakClientDefinition("web"));
+        var services = new ServiceCollection();
+        services.AddKeycloakServices(o => o.Realms.Add(realm));
+        using var provider = services.BuildServiceProvider();
+
+        var ex = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<KeycloakOptions>());
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Contains("shop", failure, StringComparison.Ordinal);
+        Assert.Contains("web", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddKeycloakServices_ValidOptions_ResolveWithoutException()
+    {
+        var services = new ServiceCollection();
+        services.AddKeycloakServices(o => o.Realms.Add(new KeycloakRealmDefinition("demo")));
+        using var provider = services.BuildServiceProvider();
+
+        var options = provider.GetRequiredService<KeycloakOptions>();
+
+        Assert.Equal("demo", options.Realms[0].Name);
+    }
+
+    [Fact]
+    public void AddKeycloakServices_CalledTwice_RegistersSingleValidator()
+    {
+        var services = new ServiceCollection();
+        services.AddKeycloakServices(_ => { });
+        services.AddKeycloakServices(_ => { });
+
+        Assert.Equal(1, services.Count(d => d.ServiceType == typeof(IValidateOptions<KeycloakOptions>)));
+    }
+
+    [Fact]
+    public void AddKeycloakServices_NullRealmEntry_SurfacesAsOptionsValidationException()
+    {
+        var services = new ServiceCollection();
+        services.AddKeycloakServices(o => o.Realms.Add(null!));
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<KeycloakOptions>());
+    }
 }

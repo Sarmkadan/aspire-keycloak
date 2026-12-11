@@ -61,22 +61,9 @@ public static class KeycloakServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
 
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<KeycloakOptions>, KeycloakOptionsValidator>());
         services.AddOptions<KeycloakOptions>()
             .Configure(configure)
-            .Validate(
-                o =>
-                {
-                    try
-                    {
-                        o.Validate();
-                        return true;
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        return false;
-                    }
-                },
-                "Invalid KeycloakOptions")
             .ValidateOnStart();
 
         services.AddHttpClient("keycloak");
