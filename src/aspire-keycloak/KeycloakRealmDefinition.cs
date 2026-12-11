@@ -5,28 +5,22 @@ namespace Aspire.Hosting.Keycloak;
 /// </summary>
 public sealed class KeycloakRealmDefinition
 {
-    private const int MaxNameLength = 255;
-
     /// <summary>
     /// Creates a realm definition.
     /// </summary>
     /// <param name="name">Realm name (used as the realm id and in issuer URLs).</param>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="name"/> is empty or whitespace, contains <c>/</c>, <c>?</c>, <c>#</c>, <c>\</c> or whitespace,
-    /// or is longer than 255 characters.
+    /// <paramref name="name"/> is empty or whitespace, contains <c>/</c>, <c>\</c>, <c>?</c>, <c>#</c>, <c>;</c>,
+    /// whitespace or control characters, is <c>.</c> or <c>..</c>, or is longer than 255 characters.
     /// </exception>
     public KeycloakRealmDefinition(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if (name.Any(c => char.IsWhiteSpace(c) || c is '/' or '?' or '#' or '\\'))
+        var error = KeycloakRealmName.GetError(name);
+        if (error is not null)
         {
-            throw new ArgumentException("Realm name must not contain '/', '\\', '?', '#' or whitespace.", nameof(name));
-        }
-
-        if (name.Length > MaxNameLength)
-        {
-            throw new ArgumentException($"Realm name must not exceed {MaxNameLength} characters.", nameof(name));
+            throw new ArgumentException(error, nameof(name));
         }
 
         Name = name;

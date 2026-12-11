@@ -19,6 +19,38 @@ public class KeycloakRealmDefinitionGuardTests
         Assert.Equal("name", ex.ParamName);
     }
 
+    [Theory]
+    [InlineData("a;b")]
+    [InlineData("a\u0001b")]
+    [InlineData("a\u007fb")]
+    public void Constructor_NameWithSemicolonOrControlChar_ThrowsArgumentException(string name)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new KeycloakRealmDefinition(name));
+
+        Assert.Equal("name", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void Constructor_DotSegmentName_ThrowsArgumentException(string name)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new KeycloakRealmDefinition(name));
+
+        Assert.Equal("name", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("my.realm")]
+    [InlineData("...")]
+    [InlineData("a..b")]
+    public void Constructor_NameContainingDots_Accepted(string name)
+    {
+        var realm = new KeycloakRealmDefinition(name);
+
+        Assert.Equal(name, realm.Name);
+    }
+
     [Fact]
     public void Constructor_RealmNameLongerThan255Characters_ThrowsArgumentException()
     {

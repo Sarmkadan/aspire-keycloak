@@ -23,6 +23,20 @@ public class KeycloakResourceGuardTests
     }
 
     [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a\\b")]
+    [InlineData("a;b")]
+    public async Task GetAuthorityAsync_DotSegmentOrBackslash_ThrowsArgumentException(string realmName)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetAuthorityAsync(realmName));
+
+        Assert.Equal("realmName", ex.ParamName);
+    }
+
+    [Theory]
     [InlineData("shop/admin")]
     [InlineData("shop?x=1")]
     [InlineData("shop#frag")]

@@ -97,7 +97,7 @@ public sealed class KeycloakResource : IKeycloakResource
     /// Argument validation runs before the first await, so argument errors are reported through the returned task.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="realmName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, or contains <c>/</c>, <c>?</c>, <c>#</c> or whitespace.</exception>
+    /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, contains <c>/</c>, <c>\</c>, <c>?</c>, <c>#</c>, <c>;</c>, whitespace or control characters, is <c>.</c> or <c>..</c>, or is longer than 255 characters.</exception>
     /// <exception cref="InvalidOperationException">The base address has not been set yet.</exception>
     public async Task<Uri> GetAuthorityAsync(string realmName, CancellationToken cancellationToken = default)
     {
@@ -119,7 +119,7 @@ public sealed class KeycloakResource : IKeycloakResource
     /// Argument validation runs before the first await, so argument errors are reported through the returned task.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="realmName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, or contains <c>/</c>, <c>?</c>, <c>#</c> or whitespace.</exception>
+    /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, contains <c>/</c>, <c>\</c>, <c>?</c>, <c>#</c>, <c>;</c>, whitespace or control characters, is <c>.</c> or <c>..</c>, or is longer than 255 characters.</exception>
     /// <exception cref="ArgumentException"><paramref name="clientId"/> is not <see langword="null"/> but is empty or whitespace.</exception>
     /// <exception cref="InvalidOperationException">The base address has not been set yet.</exception>
     public async Task<string> GetConnectionStringAsync(string realmName, string? clientId = null, CancellationToken cancellationToken = default)
@@ -142,16 +142,17 @@ public sealed class KeycloakResource : IKeycloakResource
     }
 
     /// <summary>
-    /// Rejects realm names that cannot be used as a URL path segment. Realm names are embedded in
-    /// authority URLs and connection strings, so separators, query/fragment delimiters and whitespace are not allowed.
+    /// Rejects realm names that cannot be used as a URL path segment or connection string value. The rules are
+    /// shared with <see cref="KeycloakRealmDefinition"/> via <see cref="KeycloakRealmName"/>.
     /// </summary>
     private static void ValidateRealmName(string realmName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(realmName);
 
-        if (realmName.Any(c => char.IsWhiteSpace(c) || c is '/' or '?' or '#'))
+        var error = KeycloakRealmName.GetError(realmName);
+        if (error is not null)
         {
-            throw new ArgumentException("Realm name must not contain '/', '?', '#' or whitespace.", nameof(realmName));
+            throw new ArgumentException(error, nameof(realmName));
         }
     }
 
