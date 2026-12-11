@@ -133,7 +133,8 @@ public class HttpKeycloakHealthCheckWaitTests
     }
 
     /// <summary>
-    /// <see cref="FakeTimeProvider"/> that counts the timers created, so tests can tell when a poll delay is pending.
+    /// <see cref="FakeTimeProvider"/> that counts the poll-delay timers created, so tests can tell when a poll delay is pending.
+    /// Per-probe deadline timers (owned by a <see cref="CancellationTokenSource"/>) are not poll delays and are not counted.
     /// </summary>
     private sealed class ObservableTimeProvider : FakeTimeProvider
     {
@@ -141,7 +142,11 @@ public class HttpKeycloakHealthCheckWaitTests
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            TimersCreated++;
+            if (state is not CancellationTokenSource)
+            {
+                TimersCreated++;
+            }
+
             return base.CreateTimer(callback, state, dueTime, period);
         }
     }

@@ -108,10 +108,28 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
 
         var started = _timeProvider.GetTimestamp();
         var consecutiveUnhealthy = 0;
+        var lastStatus = KeycloakHealthStatus.Unreachable;
 
         while (true)
         {
-            var status = await CheckAsync(baseAddress, cancellationToken).ConfigureAwait(false);
+            var budget = timeout - _timeProvider.GetElapsedTime(started);
+            if (budget <= TimeSpan.Zero)
+            {
+                throw CreateTimeoutException(baseAddress, timeout, lastStatus);
+            }
+
+            KeycloakHealthStatus status;
+            try
+            {
+                status = await CheckWithinAsync(baseAddress, budget, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Only the per-probe deadline can cancel here, because the caller's token is still live.
+                throw CreateTimeoutException(baseAddress, timeout, lastStatus);
+            }
+
+            lastStatus = status;
 
             if (status == KeycloakHealthStatus.Ready)
             {
@@ -128,14 +146,30 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
             var remaining = timeout - _timeProvider.GetElapsedTime(started);
             if (remaining <= TimeSpan.Zero)
             {
-                throw new TimeoutException(
-                    $"Keycloak at '{baseAddress}' did not become ready within {timeout}. Last observed status: {status}.");
+                throw CreateTimeoutException(baseAddress, timeout, status);
             }
 
             // Never sleep past the deadline, so the timeout is enforced close to its nominal value.
             await Task.Delay(remaining < PollInterval ? remaining : PollInterval, _timeProvider, cancellationToken)
                 .ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Runs one <see cref="CheckAsync"/> that is cancelled once <paramref name="budget"/> has elapsed on the injected clock.
+    /// </summary>
+    private async Task<KeycloakHealthStatus> CheckWithinAsync(Uri baseAddress, TimeSpan budget, CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(budget, _timeProvider);
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        return await CheckAsync(baseAddress, probe.Token).ConfigureAwait(false);
+    }
+
+    private static TimeoutException CreateTimeoutException(Uri baseAddress, TimeSpan timeout, KeycloakHealthStatus lastStatus)
+    {
+        return new TimeoutException(
+            $"Keycloak at '{baseAddress}' did not become ready within {timeout}. Last observed status: {lastStatus}.");
     }
 
     /// <summary>
