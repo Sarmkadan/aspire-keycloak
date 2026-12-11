@@ -103,4 +103,56 @@ public class KeycloakConnectionStringTests
 
         Assert.Equal(new Uri("http://localhost:8080/realms/shop"), value.Authority);
     }
+
+    [Theory]
+    [InlineData("Endpoint=http://a;Realm=shop;realm=master", "Realm")]
+    [InlineData("Endpoint=http://a;ENDPOINT=http://b;Realm=x", "Endpoint")]
+    [InlineData("Endpoint=http://a;Realm=x;ClientId=a;ClientId=b", "ClientId")]
+    public void Parse_DuplicateKey_ThrowsFormatExceptionNamingKey(string value, string key)
+    {
+        var ex = Assert.Throws<FormatException>(() => KeycloakConnectionString.Parse(value));
+
+        Assert.Contains(key, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("Endpoint=ftp://host;Realm=shop")]
+    [InlineData("Endpoint=mailto:a@b.c;Realm=shop")]
+    [InlineData("Endpoint=ws://host;Realm=shop")]
+    public void Parse_NonHttpScheme_ThrowsFormatException(string value)
+    {
+        Assert.Throws<FormatException>(() => KeycloakConnectionString.Parse(value));
+    }
+
+    [Fact]
+    public void Parse_EndpointWithUserInfo_ThrowsWithoutEchoingPassword()
+    {
+        var ex = Assert.Throws<FormatException>(() => KeycloakConnectionString.Parse("Endpoint=http://u:s3cret@host;Realm=shop"));
+
+        Assert.DoesNotContain("s3cret", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("Endpoint=http://a;Realm=shop;realm=master")]
+    [InlineData("Endpoint=http://a;ENDPOINT=http://b;Realm=x")]
+    [InlineData("Endpoint=http://a;Realm=x;ClientId=a;ClientId=b")]
+    [InlineData("Endpoint=ftp://host;Realm=shop")]
+    [InlineData("Endpoint=mailto:a@b.c;Realm=shop")]
+    [InlineData("Endpoint=ws://host;Realm=shop")]
+    [InlineData("Endpoint=http://u:s3cret@host;Realm=shop")]
+    public void TryParse_SameInputs_ReturnFalse(string value)
+    {
+        Assert.False(KeycloakConnectionString.TryParse(value, out var result));
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void Parse_UnknownKeysAndEmptySegments_StillIgnored()
+    {
+        var result = KeycloakConnectionString.Parse(";;Endpoint=https://kc;Foo=bar;Realm=shop;");
+
+        Assert.Equal(new Uri("https://kc"), result.Endpoint);
+        Assert.Equal("shop", result.Realm);
+        Assert.Null(result.ClientId);
+    }
 }

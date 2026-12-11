@@ -26,7 +26,9 @@ public sealed record KeycloakConnectionString(Uri Endpoint, string Realm, string
     /// <param name="value">Connection string to parse.</param>
     /// <returns>The parsed connection string.</returns>
     /// <exception cref="FormatException">
-    /// Thrown when <c>Endpoint</c> or <c>Realm</c> is missing, or <c>Endpoint</c> is not an absolute URI.
+    /// Thrown when <c>Endpoint</c> or <c>Realm</c> is missing, <c>Endpoint</c> is not an absolute http or https URI
+    /// or contains user info, or <c>Endpoint</c>, <c>Realm</c> or <c>ClientId</c> is specified more than once.
+    /// The message names the offending key but never echoes the user info.
     /// </exception>
     public static KeycloakConnectionString Parse(string value)
     {
@@ -68,6 +70,9 @@ public sealed record KeycloakConnectionString(Uri Endpoint, string Realm, string
         string? endpoint = null;
         string? realm = null;
         string? clientId = null;
+        var endpointSeen = false;
+        var realmSeen = false;
+        var clientIdSeen = false;
 
         foreach (var segment in (value ?? string.Empty).Split(';'))
         {
@@ -83,14 +88,35 @@ public sealed record KeycloakConnectionString(Uri Endpoint, string Realm, string
 
             if (key.Equals(EndpointKey, StringComparison.OrdinalIgnoreCase))
             {
+                if (endpointSeen)
+                {
+                    error = $"Connection string specifies '{EndpointKey}' more than once.";
+                    return false;
+                }
+
+                endpointSeen = true;
                 endpoint = segmentValue;
             }
             else if (key.Equals(RealmKey, StringComparison.OrdinalIgnoreCase))
             {
+                if (realmSeen)
+                {
+                    error = $"Connection string specifies '{RealmKey}' more than once.";
+                    return false;
+                }
+
+                realmSeen = true;
                 realm = segmentValue;
             }
             else if (key.Equals(ClientIdKey, StringComparison.OrdinalIgnoreCase))
             {
+                if (clientIdSeen)
+                {
+                    error = $"Connection string specifies '{ClientIdKey}' more than once.";
+                    return false;
+                }
+
+                clientIdSeen = true;
                 clientId = segmentValue;
             }
         }
@@ -105,6 +131,18 @@ public sealed record KeycloakConnectionString(Uri Endpoint, string Realm, string
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var endpointUri) || endpointUri.IsFile)
         {
             error = $"'{EndpointKey}' must be an absolute URI, got '{endpoint}'.";
+            return false;
+        }
+
+        if (endpointUri.Scheme != Uri.UriSchemeHttp && endpointUri.Scheme != Uri.UriSchemeHttps)
+        {
+            error = $"'{EndpointKey}' must use the http or https scheme, got '{endpointUri.Scheme}'.";
+            return false;
+        }
+
+        if (endpointUri.UserInfo.Length > 0)
+        {
+            error = $"'{EndpointKey}' must not contain user info.";
             return false;
         }
 
