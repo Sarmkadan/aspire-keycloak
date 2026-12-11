@@ -46,7 +46,7 @@ public sealed class KeycloakResource : IKeycloakResource
     /// </summary>
     /// <param name="baseAddress">Absolute http or https URI of the Keycloak instance.</param>
     /// <exception cref="ArgumentNullException"><paramref name="baseAddress"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI, or its scheme is not http or https.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is not an absolute URI, its scheme is not http or https, or it contains user info, a query or a fragment.</exception>
     public void SetBaseAddress(Uri baseAddress)
     {
         ArgumentNullException.ThrowIfNull(baseAddress);
@@ -58,6 +58,21 @@ public sealed class KeycloakResource : IKeycloakResource
         if (baseAddress.Scheme != Uri.UriSchemeHttp && baseAddress.Scheme != Uri.UriSchemeHttps)
         {
             throw new ArgumentException("Base address must use the http or https scheme.", nameof(baseAddress));
+        }
+
+        if (baseAddress.UserInfo.Length > 0)
+        {
+            throw new ArgumentException("Base address must not contain user info.", nameof(baseAddress));
+        }
+
+        if (baseAddress.Query.Length > 0)
+        {
+            throw new ArgumentException("Base address must not contain a query.", nameof(baseAddress));
+        }
+
+        if (baseAddress.Fragment.Length > 0)
+        {
+            throw new ArgumentException("Base address must not contain a fragment.", nameof(baseAddress));
         }
 
         _baseAddress = baseAddress;

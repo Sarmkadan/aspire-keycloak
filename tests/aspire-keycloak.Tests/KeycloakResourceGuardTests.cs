@@ -129,6 +129,42 @@ public class KeycloakResourceGuardTests
         Assert.Equal("baseAddress", ex.ParamName);
     }
 
+    [Fact]
+    public void SetBaseAddress_WithUserInfo_ThrowsWithoutEchoingCredentials()
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        var ex = Assert.Throws<ArgumentException>(() => resource.SetBaseAddress(new Uri("http://admin:s3cret@localhost:8080")));
+
+        Assert.Equal("baseAddress", ex.ParamName);
+        Assert.DoesNotContain("s3cret", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:8080/?x=1")]
+    [InlineData("http://localhost:8080/#top")]
+    [InlineData("http://localhost:8080/auth?x=1")]
+    public void SetBaseAddress_WithQueryOrFragment_ThrowsArgumentException(string address)
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        var ex = Assert.Throws<ArgumentException>(() => resource.SetBaseAddress(new Uri(address)));
+
+        Assert.Equal("baseAddress", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:8080/auth")]
+    [InlineData("https://kc.example.com/auth/")]
+    public async Task SetBaseAddress_PathPrefix_StillAccepted(string address)
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        resource.SetBaseAddress(new Uri(address));
+
+        Assert.Equal(new Uri(address), await resource.GetBaseAddressAsync());
+    }
+
     private static KeycloakResource CreateResource(Uri? baseAddress)
     {
         var resource = new KeycloakResource("keycloak", new KeycloakOptions(), new FakeHealthCheck(), new FakeProvisioner());
