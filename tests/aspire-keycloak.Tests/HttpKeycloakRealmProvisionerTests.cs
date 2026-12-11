@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aspire.Hosting.Keycloak;
 
@@ -252,6 +253,52 @@ public class HttpKeycloakRealmProvisionerTests
             provisioner.ImportRealmAsync(BaseAddress, export.FilePath));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("""{"realm":""")]
+    [InlineData("""{"realm":"a",}""")]
+    public async Task ImportRealmAsync_MalformedJson_ThrowsInvalidDataExceptionNamingFile(string content)
+    {
+        using var export = new TempExportFile(content);
+        var (provisioner, requests) = CreateRecordingProvisioner(_ => throw new InvalidOperationException("should not be called"));
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath));
+
+        Assert.Contains(export.FilePath, exception.Message, StringComparison.Ordinal);
+        Assert.IsAssignableFrom<JsonException>(exception.InnerException);
+        Assert.Empty(requests);
+    }
+
+    [Theory]
+    [InlineData("a/b")]
+    [InlineData("my realm")]
+    public async Task ImportRealmAsync_InvalidRealmNameInFile_ThrowsInvalidDataExceptionBeforeAnyRequest(string realmName)
+    {
+        using var export = new TempExportFile($$"""{"realm":"{{realmName}}"}""");
+        var (provisioner, requests) = CreateRecordingProvisioner(_ => throw new InvalidOperationException("should not be called"));
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath, overwrite: true));
+
+        Assert.Contains(export.FilePath, exception.Message, StringComparison.Ordinal);
+        Assert.Contains(realmName, exception.Message, StringComparison.Ordinal);
+        Assert.Empty(requests);
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_MissingRealmProperty_MessageNamesFile()
+    {
+        using var export = new TempExportFile("""{"displayName":"Tenant A"}""");
+        var (provisioner, requests) = CreateRecordingProvisioner(_ => throw new InvalidOperationException("should not be called"));
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath));
+
+        Assert.Contains(export.FilePath, exception.Message, StringComparison.Ordinal);
+        Assert.Empty(requests);
+    }
+
     [Fact]
     public async Task ImportRealmAsync_PostsFileContentWhenRealmIsMissing()
     {
@@ -333,6 +380,40 @@ public class HttpKeycloakRealmProvisionerTests
         Assert.Equal(HttpStatusCode.Conflict, exception.StatusCode);
         Assert.Contains("409", exception.Message, StringComparison.Ordinal);
         Assert.Contains("tenant-a", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_PostFailsAfterDelete_MessageSaysRealmWasDeleted()
+    {
+        using var export = new TempExportFile(CreateExportJson());
+        var provisioner = CreateProvisioner(request => request.Method switch
+        {
+            _ when request.Method == HttpMethod.Get => ExistingRealm(),
+            _ when request.Method == HttpMethod.Delete => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => JsonResponse(HttpStatusCode.BadRequest, """{"errorMessage":"invalid"}"""),
+        });
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath, overwrite: true));
+
+        Assert.Equal(HttpStatusCode.BadRequest, exception.StatusCode);
+        Assert.Contains("was deleted", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ImportRealmAsync_PostFailsWithoutDelete_MessageDoesNotMentionDeletion()
+    {
+        using var export = new TempExportFile(CreateExportJson());
+        var provisioner = CreateProvisioner(request =>
+            request.Method == HttpMethod.Get
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : JsonResponse(HttpStatusCode.BadRequest, """{"errorMessage":"invalid"}"""));
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            provisioner.ImportRealmAsync(BaseAddress, export.FilePath));
+
+        Assert.Equal(HttpStatusCode.BadRequest, exception.StatusCode);
+        Assert.DoesNotContain("deleted", exception.Message, StringComparison.Ordinal);
     }
 
     private static string CreateExportJson() => """{"realm":"tenant-a","enabled":true,"displayName":"Tenant A"}""";
