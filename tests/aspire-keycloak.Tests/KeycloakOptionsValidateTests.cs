@@ -72,7 +72,6 @@ public class KeycloakOptionsValidateTests
 
     [Theory]
     [InlineData("quay.io/keycloak/keycloak:26.0")]
-    [InlineData("localhost:5000/keycloak")]
     public void Validate_ImageWithColon_ThrowsNamingImage(string image)
     {
         var options = KeycloakOptions.CreateDefault();
@@ -81,6 +80,104 @@ public class KeycloakOptionsValidateTests
         var ex = Assert.Throws<InvalidOperationException>(options.Validate);
 
         Assert.Contains("Image", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("localhost:5000/keycloak/keycloak")]
+    [InlineData("registry.corp.example:8443/mirror/keycloak")]
+    public void Validate_ImageWithRegistryPort_DoesNotThrow(string image)
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Image = image;
+
+        options.Validate();
+    }
+
+    [Theory]
+    [InlineData("quay.io/keycloak/keycloak:26.0")]
+    [InlineData("localhost:5000/keycloak:26.0")]
+    [InlineData("keycloak:latest")]
+    public void Validate_ImageWithTagInLastSegment_ThrowsNamingImage(string image)
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Image = image;
+
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("Image", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("host:abc/keycloak")]
+    [InlineData("quay.io/keycloak/keycloak@sha256:abc")]
+    public void Validate_ImageWithNonNumericPortOrDigest_ThrowsNamingImage(string image)
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Image = image;
+
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("Image", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("26.0 ")]
+    [InlineData("26:0")]
+    [InlineData("a/b")]
+    [InlineData(".hidden")]
+    [InlineData("-x")]
+    public void Validate_InvalidTag_ThrowsNamingTag(string tag)
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Tag = tag;
+
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("Tag", ex.Message);
+    }
+
+    [Fact]
+    public void Validate_TagOf129Characters_ThrowsNamingTag()
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Tag = new string('a', 129);
+
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("Tag", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("26.0")]
+    [InlineData("latest")]
+    [InlineData("26.0.5-0")]
+    [InlineData("nightly_2026")]
+    public void Validate_ValidTag_DoesNotThrow(string tag)
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Tag = tag;
+
+        options.Validate();
+    }
+
+    [Fact]
+    public void Validate_TagOf128Characters_DoesNotThrow()
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Tag = new string('a', 128);
+
+        options.Validate();
+    }
+
+    [Fact]
+    public void Validate_NullRealmEntry_ThrowsInvalidOperationExceptionNamingRealms()
+    {
+        var options = KeycloakOptions.CreateDefault();
+        options.Realms.Add(null!);
+
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+
+        Assert.Contains("Realms", ex.Message);
     }
 
     [Theory]
