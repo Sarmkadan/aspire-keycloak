@@ -11,6 +11,8 @@ public sealed class KeycloakAdminTokenClient
     private const string TokenPath = "realms/master/protocol/openid-connect/token";
     private const string AdminClientId = "admin-cli";
     private static readonly TimeSpan RefreshMargin = TimeSpan.FromSeconds(30);
+    private const int MaxErrorBodyBytes = 4 * 1024;
+    private const long MaxExpiresInSeconds = 86_400;
 
     private readonly HttpClient _httpClient;
     private readonly KeycloakOptions _options;
@@ -100,25 +102,110 @@ public sealed class KeycloakAdminTokenClient
         });
         using var request = new HttpRequestMessage(HttpMethod.Post, BuildTokenUri(baseAddress)) { Content = form };
         using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
-        var root = document.RootElement;
-
-        if (!root.TryGetProperty("access_token", out var tokenElement) || tokenElement.ValueKind != JsonValueKind.String)
+        if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException("Keycloak token response does not contain an access_token string.");
+            var status = $"{(int)response.StatusCode} {response.StatusCode}";
+            var detail = await ReadErrorDetailAsync(response, cancellationToken).ConfigureAwait(false);
+            var message = detail is null
+                ? $"Keycloak rejected the admin token request for user '{_options.AdminUsername}' at '{request.RequestUri}': {status}."
+                : $"Keycloak rejected the admin token request for user '{_options.AdminUsername}' at '{request.RequestUri}': {status} ({detail}).";
+            throw new HttpRequestException(message, null, response.StatusCode);
         }
 
-        if (!root.TryGetProperty("expires_in", out var expiresElement) || !expiresElement.TryGetInt64(out var expiresInSeconds))
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var document = await ParseJsonObjectAsync(stream, cancellationToken).ConfigureAwait(false);
+        var root = document.RootElement;
+
+        var token = root.TryGetProperty("access_token", out var tokenElement) && tokenElement.ValueKind == JsonValueKind.String
+            ? tokenElement.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new InvalidOperationException("Keycloak token response does not contain a non-empty access_token string.");
+        }
+
+        if (!root.TryGetProperty("expires_in", out var expiresElement)
+            || expiresElement.ValueKind != JsonValueKind.Number
+            || !expiresElement.TryGetInt64(out var expiresInSeconds))
         {
             throw new InvalidOperationException("Keycloak token response does not contain an integer expires_in value.");
         }
 
+        // Clamp before the TimeSpan/DateTimeOffset arithmetic so out-of-range values cannot overflow it.
+        expiresInSeconds = Math.Clamp(expiresInSeconds, 0, MaxExpiresInSeconds);
+
         // The token is issued no earlier than the request was sent, so measuring from requestedAt is the conservative choice.
         var refreshAt = requestedAt + TimeSpan.FromSeconds(expiresInSeconds) - RefreshMargin;
-        return (tokenElement.GetString()!, refreshAt);
+        return (token, refreshAt);
+    }
+
+    private static async Task<string?> ReadErrorDetailAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[MaxErrorBodyBytes];
+        var length = 0;
+        using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (length < buffer.Length)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                length += read;
+            }
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var error = root.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.String
+                ? errorElement.GetString()
+                : null;
+            var description = root.TryGetProperty("error_description", out var descriptionElement) && descriptionElement.ValueKind == JsonValueKind.String
+                ? descriptionElement.GetString()
+                : null;
+
+            if (string.IsNullOrWhiteSpace(error))
+            {
+                return string.IsNullOrWhiteSpace(description) ? null : description;
+            }
+
+            return string.IsNullOrWhiteSpace(description) ? error : $"{error}: {description}";
+        }
+        catch (JsonException)
+        {
+            // Not JSON (for example an HTML page from a proxy): the status code alone is reported.
+            return null;
+        }
+    }
+
+    private static async Task<JsonDocument> ParseJsonObjectAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        JsonDocument document;
+        try
+        {
+            document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("Keycloak token response is not a JSON object.", exception);
+        }
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            document.Dispose();
+            throw new InvalidOperationException("Keycloak token response is not a JSON object.");
+        }
+
+        return document;
     }
 
     private static Uri BuildTokenUri(Uri baseAddress)

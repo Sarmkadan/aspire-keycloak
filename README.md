@@ -177,7 +177,7 @@ builder.Services
 
 - **Timeout on first run (image pull):** the first start downloads the Keycloak image, and the first boot can take longer than the default 120 seconds on a slow network or disk. Pre-pull the image with `docker pull quay.io/keycloak/keycloak:26.0`, or raise `StartupTimeout` as shown above.
 - **503 `Starting` for a long time:** Keycloak is still starting, usually running database migrations. The health check keeps polling while the status is `Starting`, so wait for the migrations to finish. If it never leaves `Starting`, check the Keycloak container logs for errors.
-- **401 from the Admin API:** the admin token request was rejected, so `AdminUsername` or `AdminPassword` does not match the Keycloak instance. Check the values passed to `WithAdminCredentials` or the defaults in `KeycloakOptions`. If the instance was started earlier with other credentials, those credentials still apply.
+- **401 from the Admin API:** the admin token request was rejected, so `AdminUsername` or `AdminPassword` does not match the Keycloak instance. The exception message names the user and the Keycloak error, for example `Keycloak rejected the admin token request for user 'admin' at '...': 401 Unauthorized (invalid_grant: Invalid user credentials).` `invalid_grant` with `Invalid user credentials` means the password is wrong for that user. The password itself is never included in the message. Check the values passed to `WithAdminCredentials` or the defaults in `KeycloakOptions`. If the instance was started earlier with other credentials, those credentials still apply.
 
 ## Installation
 
