@@ -160,29 +160,87 @@ public sealed class KeycloakClientDefinition
     /// Validates the client's redirect URIs and web origins.
     /// </summary>
     /// <remarks>
-    /// A redirect URI must be an absolute URI or a wildcard pattern ending in <c>*</c>.
-    /// A web origin must be an absolute URI, <c>+</c>, or <c>*</c>.
+    /// A redirect URI must be an absolute URI, or a wildcard pattern ending in <c>*</c>. The pattern <c>*</c> alone is
+    /// allowed, and otherwise the text before the <c>*</c> must be an absolute URI or start with <c>/</c>.
+    /// A web origin must be <c>+</c>, <c>*</c>, or an origin of the form <c>scheme://host[:port]</c> with no path,
+    /// trailing slash, query or fragment, because Keycloak compares it with the browser's <c>Origin</c> header.
+    /// Null, whitespace-containing and duplicate entries are rejected in both lists. This is stricter than earlier
+    /// versions: web origins with a path, trailing slash, query or fragment, and malformed wildcard redirect URIs
+    /// that were previously accepted now fail validation.
     /// </remarks>
-    /// <exception cref="InvalidOperationException">A redirect URI or web origin is malformed.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A redirect URI or web origin is null, contains whitespace, is malformed, or is listed more than once.
+    /// </exception>
     public void Validate()
     {
+        var redirectUris = new HashSet<string>(StringComparer.Ordinal);
         foreach (var redirectUri in RedirectUris)
         {
-            if (!redirectUri.EndsWith('*') && !IsAbsoluteUri(redirectUri))
+            if (string.IsNullOrEmpty(redirectUri) || redirectUri.Any(char.IsWhiteSpace))
+            {
+                throw new InvalidOperationException($"Client '{ClientId}' has a null or whitespace-containing redirect URI.");
+            }
+
+            if (redirectUri.EndsWith('*'))
+            {
+                if (!IsValidWildcardRedirectUri(redirectUri))
+                {
+                    throw new InvalidOperationException(
+                        $"Client '{ClientId}' has redirect URI '{redirectUri}' whose wildcard prefix must be '*', an absolute URI such as 'https://app.example.com/', or a rooted path such as '/app/*'.");
+                }
+            }
+            else if (!IsAbsoluteUri(redirectUri))
             {
                 throw new InvalidOperationException(
                     $"Client '{ClientId}' has redirect URI '{redirectUri}' that is neither an absolute URI nor a wildcard pattern ending in '*'.");
             }
-        }
 
-        foreach (var webOrigin in WebOrigins)
-        {
-            if (webOrigin is not ("+" or "*") && !IsAbsoluteUri(webOrigin))
+            if (!redirectUris.Add(redirectUri))
             {
-                throw new InvalidOperationException(
-                    $"Client '{ClientId}' has web origin '{webOrigin}' that is neither an absolute URI, '+', nor '*'.");
+                throw new InvalidOperationException($"Client '{ClientId}' lists redirect URI '{redirectUri}' more than once.");
             }
         }
+
+        var webOrigins = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var webOrigin in WebOrigins)
+        {
+            if (string.IsNullOrEmpty(webOrigin) || webOrigin.Any(char.IsWhiteSpace))
+            {
+                throw new InvalidOperationException($"Client '{ClientId}' has a null or whitespace-containing web origin.");
+            }
+
+            if (webOrigin is not ("+" or "*"))
+            {
+                if (!IsAbsoluteUri(webOrigin))
+                {
+                    throw new InvalidOperationException(
+                        $"Client '{ClientId}' has web origin '{webOrigin}' that is neither an absolute URI, '+', nor '*'.");
+                }
+
+                var origin = new Uri(webOrigin).GetLeftPart(UriPartial.Authority);
+                if (!string.Equals(webOrigin, origin, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"Client '{ClientId}' has web origin '{webOrigin}' that must be an origin without path, such as '{origin}'.");
+                }
+            }
+
+            if (!webOrigins.Add(webOrigin))
+            {
+                throw new InvalidOperationException($"Client '{ClientId}' lists web origin '{webOrigin}' more than once.");
+            }
+        }
+    }
+
+    private static bool IsValidWildcardRedirectUri(string redirectUri)
+    {
+        if (redirectUri == "*")
+        {
+            return true;
+        }
+
+        var prefix = redirectUri[..^1];
+        return IsAbsoluteUri(prefix) || prefix.StartsWith('/');
     }
 
     // File URIs are excluded: on Unix, UriKind.Absolute also accepts rooted paths such as "/callback".

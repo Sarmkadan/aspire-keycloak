@@ -98,4 +98,82 @@ public class KeycloakRealmDefinitionTests
 
         Assert.Throws<InvalidOperationException>(client.Validate);
     }
+
+    [Fact]
+    public void ClientValidate_NullRedirectUriOrWebOrigin_ThrowsInvalidOperationExceptionNamingClient()
+    {
+        var withNullRedirect = new KeycloakClientDefinition("web");
+        withNullRedirect.RedirectUris.Add(null!);
+
+        var redirectEx = Assert.Throws<InvalidOperationException>(withNullRedirect.Validate);
+        Assert.Contains("'web'", redirectEx.Message);
+
+        var withNullOrigin = new KeycloakClientDefinition("web");
+        withNullOrigin.WebOrigins.Add(null!);
+
+        var originEx = Assert.Throws<InvalidOperationException>(withNullOrigin.Validate);
+        Assert.Contains("'web'", originEx.Message);
+    }
+
+    [Theory]
+    [InlineData("https://app.example.com/")]
+    [InlineData("https://app.example.com/callback")]
+    [InlineData("https://app.example.com?x=1")]
+    [InlineData("https://app.example.com#f")]
+    public void ClientValidate_WebOriginWithPathSlashOrQuery_Throws(string webOrigin)
+    {
+        var client = new KeycloakClientDefinition("web") { WebOrigins = { webOrigin } };
+
+        var ex = Assert.Throws<InvalidOperationException>(client.Validate);
+
+        Assert.Contains("'web'", ex.Message);
+        Assert.Contains("https://app.example.com'", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("https://app.example.com")]
+    [InlineData("http://localhost:7001")]
+    [InlineData("HTTPS://App.Example.com")]
+    [InlineData("+")]
+    [InlineData("*")]
+    public void ClientValidate_WebOriginPlainOrigins_Accepted(string webOrigin)
+    {
+        var client = new KeycloakClientDefinition("web") { WebOrigins = { webOrigin } };
+
+        client.Validate();
+    }
+
+    [Theory]
+    [InlineData("*", true)]
+    [InlineData("https://app.example.com/*", true)]
+    [InlineData("/app/*", true)]
+    [InlineData("myapp://callback/*", true)]
+    [InlineData("foo*", false)]
+    [InlineData("https://a b/*", false)]
+    public void ClientValidate_WildcardRedirect_Rules(string redirectUri, bool accepted)
+    {
+        var client = new KeycloakClientDefinition("web") { RedirectUris = { redirectUri } };
+
+        if (accepted)
+        {
+            client.Validate();
+        }
+        else
+        {
+            Assert.Throws<InvalidOperationException>(client.Validate);
+        }
+    }
+
+    [Fact]
+    public void ClientValidate_DuplicateRedirectUri_Throws()
+    {
+        var client = new KeycloakClientDefinition("web")
+        {
+            RedirectUris = { "https://app.example.com/callback", "https://app.example.com/callback" },
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(client.Validate);
+
+        Assert.Contains("'web'", ex.Message);
+    }
 }
