@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 
 namespace Aspire.Hosting.Keycloak;
@@ -11,6 +13,7 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
     private const string ReadyPath = "health/ready";
     private const string DownStatus = "DOWN";
     private const int UnhealthyThreshold = 3;
+    private const int MaxBodyBytes = 64 * 1024;
 
     private readonly HttpClient _httpClient;
     private readonly TimeProvider _timeProvider;
@@ -51,8 +54,8 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
 
         try
         {
-            using var response = await _httpClient.GetAsync(requestUri, cancellationToken).ConfigureAwait(false);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var response = await _httpClient.GetAsync(requestUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var body = await ReadBoundedBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
             var reportsDown = ReportsDown(body);
 
             if (response.IsSuccessStatusCode)
@@ -69,6 +72,11 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
         }
         catch (HttpRequestException)
         {
+            return KeycloakHealthStatus.Unreachable;
+        }
+        catch (IOException)
+        {
+            // The connection dropped while the body was being read.
             return KeycloakHealthStatus.Unreachable;
         }
         catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -127,6 +135,40 @@ public sealed class HttpKeycloakHealthCheck : IKeycloakHealthCheck
             // Never sleep past the deadline, so the timeout is enforced close to its nominal value.
             await Task.Delay(remaining < PollInterval ? remaining : PollInterval, _timeProvider, cancellationToken)
                 .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Reads at most <see cref="MaxBodyBytes"/> of the body as UTF-8. A body longer than that is not read further
+    /// and yields an empty string, so it carries no status and the HTTP status code alone decides the outcome.
+    /// </summary>
+    private static async Task<string> ReadBoundedBodyAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        // One byte past the limit is enough to tell "exactly at the limit" from "over it".
+        const int readLimit = MaxBodyBytes + 1;
+
+        var buffer = ArrayPool<byte>.Shared.Rent(readLimit);
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+
+            var total = 0;
+            while (total < readLimit)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(total, readLimit - total), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+            }
+
+            return total > MaxBodyBytes ? string.Empty : Encoding.UTF8.GetString(buffer, 0, total);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
