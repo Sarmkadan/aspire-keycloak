@@ -90,6 +90,53 @@ public class KeycloakResourceGuardTests
         Assert.Equal("clientId", ex.ParamName);
     }
 
+    [Theory]
+    [InlineData("api;Realm=master")]
+    [InlineData(";")]
+    [InlineData("a;")]
+    public async Task GetConnectionStringAsync_ClientIdWithSemicolon_ThrowsArgumentException(string clientId)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetConnectionStringAsync("shop", clientId));
+
+        Assert.Equal("clientId", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData(" api")]
+    [InlineData("api ")]
+    public async Task GetConnectionStringAsync_ClientIdWithOuterWhitespace_ThrowsArgumentException(string clientId)
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetConnectionStringAsync("shop", clientId));
+
+        Assert.Equal("clientId", ex.ParamName);
+    }
+
+    [Fact]
+    public async Task GetConnectionStringAsync_ClientIdWithEqualsSign_RoundTripsThroughParse()
+    {
+        var resource = CreateResource(new Uri("http://localhost:8080"));
+
+        var connectionString = await resource.GetConnectionStringAsync("shop", "a=b");
+        var parsed = KeycloakConnectionString.Parse(connectionString);
+
+        Assert.Equal("a=b", parsed.ClientId);
+        Assert.Equal("shop", parsed.Realm);
+    }
+
+    [Fact]
+    public async Task GetConnectionStringAsync_ClientIdGuard_FiresBeforeBaseAddressCheck()
+    {
+        var resource = CreateResource(baseAddress: null);
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => resource.GetConnectionStringAsync("shop", "a;b"));
+
+        Assert.Equal("clientId", ex.ParamName);
+    }
+
     [Fact]
     public async Task GetAuthorityAsync_InvalidRealmName_ThrowsBeforeBaseAddressCheck()
     {

@@ -120,7 +120,7 @@ public sealed class KeycloakResource : IKeycloakResource
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="realmName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="realmName"/> is empty, whitespace, contains <c>/</c>, <c>\</c>, <c>?</c>, <c>#</c>, <c>;</c>, whitespace or control characters, is <c>.</c> or <c>..</c>, or is longer than 255 characters.</exception>
-    /// <exception cref="ArgumentException"><paramref name="clientId"/> is not <see langword="null"/> but is empty or whitespace.</exception>
+    /// <exception cref="ArgumentException"><paramref name="clientId"/> is not <see langword="null"/> but is empty or whitespace, contains <c>;</c>, or has leading or trailing whitespace.</exception>
     /// <exception cref="InvalidOperationException">The base address has not been set yet.</exception>
     public async Task<string> GetConnectionStringAsync(string realmName, string? clientId = null, CancellationToken cancellationToken = default)
     {
@@ -128,6 +128,16 @@ public sealed class KeycloakResource : IKeycloakResource
         if (clientId is not null && string.IsNullOrWhiteSpace(clientId))
         {
             throw new ArgumentException("Client id must not be empty or whitespace.", nameof(clientId));
+        }
+
+        if (clientId is not null && clientId.Contains(';'))
+        {
+            throw new ArgumentException("Client id must not contain ';' because it is the connection string separator.", nameof(clientId));
+        }
+
+        if (clientId is not null && clientId != clientId.Trim())
+        {
+            throw new ArgumentException("Client id must not have leading or trailing whitespace.", nameof(clientId));
         }
 
         var baseAddress = await GetBaseAddressAsync(cancellationToken).ConfigureAwait(false);
