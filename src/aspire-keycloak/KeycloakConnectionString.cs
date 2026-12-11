@@ -13,11 +13,25 @@ public sealed record KeycloakConnectionString(Uri Endpoint, string Realm, string
     private const string ClientIdKey = "ClientId";
 
     /// <summary>
-    /// OIDC authority for the realm: <c>{Endpoint}/realms/{Realm}</c>.
+    /// OIDC authority for the realm: <c>{Endpoint}/realms/{Realm}</c>. The realm is percent-encoded, so characters such as
+    /// <c>/</c>, <c>#</c> or space stay within one path segment. The query and fragment of <see cref="Endpoint"/> are ignored;
+    /// its path prefix is kept.
     /// </summary>
-    public Uri Authority => new($"{BaseAddress}/realms/{Realm}");
+    /// <exception cref="InvalidOperationException">Thrown when <see cref="Endpoint"/> is not an absolute URI.</exception>
+    public Uri Authority => new($"{BaseAddress}/realms/{Uri.EscapeDataString(Realm)}");
 
-    private string BaseAddress => Endpoint.AbsoluteUri.TrimEnd('/');
+    private string BaseAddress
+    {
+        get
+        {
+            if (!Endpoint.IsAbsoluteUri)
+            {
+                throw new InvalidOperationException($"'{EndpointKey}' must be an absolute URI to build the Keycloak authority, got '{Endpoint}'.");
+            }
+
+            return Endpoint.GetLeftPart(UriPartial.Path).TrimEnd('/');
+        }
+    }
 
     /// <summary>
     /// Parses a connection string. Keys are case-insensitive, segments are separated by <c>;</c>,

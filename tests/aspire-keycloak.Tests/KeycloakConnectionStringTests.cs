@@ -105,6 +105,50 @@ public class KeycloakConnectionStringTests
     }
 
     [Theory]
+    [InlineData("a/../master", "/realms/a%2F..%2Fmaster")]
+    [InlineData("shop#x", "/realms/shop%23x")]
+    [InlineData("shop?x=1", "/realms/shop%3Fx%3D1")]
+    [InlineData("my realm", "/realms/my%20realm")]
+    public void Authority_EscapesRealm(string realm, string expectedSuffix)
+    {
+        var value = new KeycloakConnectionString(new Uri("http://localhost:8080"), realm, null);
+
+        Assert.EndsWith(expectedSuffix, value.Authority.AbsoluteUri);
+    }
+
+    [Fact]
+    public void Authority_EscapedDotSegmentRealm_StaysInRequestedRealm()
+    {
+        var value = new KeycloakConnectionString(new Uri("http://localhost:8080"), "a/../master", null);
+
+        Assert.Equal("http://localhost:8080/realms/a%2F..%2Fmaster", value.Authority.AbsoluteUri);
+    }
+
+    [Fact]
+    public void Authority_EndpointWithQuery_IgnoresQuery()
+    {
+        var value = new KeycloakConnectionString(new Uri("http://host/auth?x=1"), "shop", null);
+
+        Assert.Equal(new Uri("http://host/auth/realms/shop"), value.Authority);
+    }
+
+    [Fact]
+    public void Authority_KeepsPathPrefix()
+    {
+        var value = new KeycloakConnectionString(new Uri("https://kc.example.com/auth/"), "shop", null);
+
+        Assert.Equal(new Uri("https://kc.example.com/auth/realms/shop"), value.Authority);
+    }
+
+    [Fact]
+    public void Authority_RelativeEndpoint_ThrowsInvalidOperationException()
+    {
+        var value = new KeycloakConnectionString(new Uri("/x", UriKind.Relative), "shop", null);
+
+        Assert.Throws<InvalidOperationException>(() => value.Authority);
+    }
+
+    [Theory]
     [InlineData("Endpoint=http://a;Realm=shop;realm=master", "Realm")]
     [InlineData("Endpoint=http://a;ENDPOINT=http://b;Realm=x", "Endpoint")]
     [InlineData("Endpoint=http://a;Realm=x;ClientId=a;ClientId=b", "ClientId")]
